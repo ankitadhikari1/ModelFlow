@@ -14,6 +14,14 @@ spring:
   ai:
     client:
       enabled: false
+    mcp:
+      client:
+        enabled: ${MODELFLOW_MCP_ENABLED:false}
+        initialized: false
+        request-timeout: 5s
+        # The catalog builds callbacks for each connection independently.
+        toolcallback:
+          enabled: false
     openai:
       api-key: ${OPENAI_API_KEY}
       chat:
@@ -44,6 +52,8 @@ logging:
     org.springframework.ai.chat.model.MessageAggregator: OFF
 
 agent:
+  # Maximum time between model stream updates, including after a tool returns.
+  model-response-timeout: 2m
   local:
     # Show the local model's reasoning. Much slower: it can add many seconds before the answer.
     thinking: false
@@ -83,7 +93,6 @@ laya:
   # moderate cloud prompts 0.41-0.55, and hard/deep prompts 0.56+.
   cloud-probability-threshold: 0.41
   cloud-strong-probability-threshold: 0.56
-  memory-save-threshold: 0.5
   router:
     cloud-min-char-length: 500
     cloud-min-line-count: 8

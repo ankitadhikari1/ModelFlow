@@ -4,12 +4,19 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.util.List;
+import java.util.UUID;
 
+import org.jline.terminal.Size;
 import org.jline.terminal.Terminal;
 import org.jline.utils.AttributedString;
 import org.junit.jupiter.api.Test;
+
+import com.chatbot.service.FileChange;
 
 class TerminalViewportTest {
 
@@ -55,6 +62,22 @@ class TerminalViewportTest {
 		assertEquals("Reply 1", viewport.layout(60, 8, "You ❯ ", "", "", List.of(), List.of()).rows().getFirst().toString());
 		viewport.scrollLines(-100);
 		assertEquals("Reply 8", viewport.layout(60, 8, "You ❯ ", "", "", List.of(), List.of()).rows().getFirst().toString());
+	}
+
+	@Test
+	void changingChatsDropsOldScrollbackAndKeepsTheComposer() {
+		TerminalViewport viewport = new TerminalViewport(mock(Terminal.class), false);
+		for (int index = 1; index <= 12; index++) {
+			viewport.append("Old reply " + index);
+		}
+		viewport.scrollPage(1);
+		viewport.setCopyNotice("Copied from old chat");
+		viewport.resetTranscript();
+		viewport.append("New chat");
+		var frame = viewport.layout(60, 8, "You ❯ ", "draft", "draft", List.of(), List.of());
+		assertEquals("New chat", frame.rows().getFirst().toString());
+		assertEquals("   You ❯ draft", frame.rows().get(6).toString());
+		assertFalse(frame.rows().stream().anyMatch(row -> row.toString().contains("Old reply")));
 	}
 
 	@Test
@@ -106,5 +129,69 @@ class TerminalViewportTest {
 		TerminalViewport.Frame frame = viewport.layout(60, 18, "", "", "", List.of(), List.of());
 
 		assertEquals("", new TerminalSelection(frame, 1, 0).text());
+	}
+
+	@Test
+	void opensAndClosesOnlyTheClickedDiffAndKeepsTheDraft() {
+		Terminal terminal = mock(Terminal.class);
+		when(terminal.getSize()).thenReturn(new Size(60, 18));
+		when(terminal.writer()).thenReturn(new PrintWriter(new StringWriter()));
+		TerminalViewport viewport = new TerminalViewport(terminal, true);
+		viewport.appendDiff(diff("First.java", true));
+		viewport.appendDiff(diff("Second.java", true));
+		TerminalViewport.Frame closed = frame(viewport);
+		assertEquals(2, closed.buttons().size());
+		assertTrue(closed.fills().isEmpty());
+		assertFalse(closed.rows().stream().anyMatch(row -> row.toString().contains("-old")));
+
+		int first = closed.buttons().keySet().stream().min(Integer::compareTo).orElseThrow();
+		viewport.startSelection(1, first);
+		assertEquals("", viewport.finishSelection(1, first));
+		assertTrue(frame(viewport).fills().isEmpty());
+		viewport.startSelection(8, first);
+		assertEquals("", viewport.finishSelection(8, first));
+		TerminalViewport.Frame opened = frame(viewport);
+		assertEquals(2, opened.fills().size());
+		assertEquals(2, opened.fills().values().stream().distinct().count());
+		assertTrue(opened.rows().stream().anyMatch(row -> row.toString().matches("\\s+8\\s+-old")));
+		assertTrue(opened.rows().stream().anyMatch(row -> row.toString().contains("8  +new")));
+		assertEquals(closed.rows().get(closed.cursorRow()), opened.rows().get(opened.cursorRow()));
+		assertEquals(1, opened.rows().stream().filter(row -> row.toString().contains("Show details")).count());
+
+		int expanded = opened.buttons().keySet().stream().min(Integer::compareTo).orElseThrow();
+		viewport.startSelection(8, expanded);
+		viewport.extendSelection(14, expanded);
+		assertFalse(viewport.finishSelection(14, expanded).isEmpty());
+		assertEquals(2, frame(viewport).fills().size());
+
+		viewport.startSelection(8, expanded);
+		assertEquals("", viewport.finishSelection(8, expanded));
+		assertTrue(frame(viewport).fills().isEmpty());
+	}
+
+	@Test
+	void keyboardTogglesDiffWithNoColor() {
+		Terminal terminal = mock(Terminal.class);
+		when(terminal.getSize()).thenReturn(new Size(60, 18));
+		when(terminal.writer()).thenReturn(new PrintWriter(new StringWriter()));
+		TerminalViewport viewport = new TerminalViewport(terminal, false);
+		viewport.appendDiff(diff("Notes.txt", false));
+		frame(viewport);
+		assertTrue(viewport.toggleVisibleDiff());
+		var expanded = frame(viewport);
+		assertTrue(expanded.fills().isEmpty());
+		assertTrue(expanded.rows().stream().anyMatch(row -> row.toString().contains("+new")));
+		assertTrue(viewport.toggleVisibleDiff());
+		assertFalse(frame(viewport).rows().stream().anyMatch(row -> row.toString().contains("+new")));
+	}
+
+	private static TerminalViewport.Frame frame(TerminalViewport viewport) {
+		viewport.paint("You ❯ ", "draft", "draft", List.of(), List.of());
+		return viewport.layout(60, 18, "You ❯ ", "draft", "draft", List.of(), List.of());
+	}
+
+	private static TerminalDiff diff(String name, boolean color) {
+		return new TerminalDiff(new FileChange(UUID.randomUUID(), "/project/" + name, FileChange.Kind.MODIFIED, 1, 1,
+				List.of(new FileChange.Hunk(8, 1, 8, 1, List.of("-old", "+new"))), null), color);
 	}
 }

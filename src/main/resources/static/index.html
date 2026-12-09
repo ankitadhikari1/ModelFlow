@@ -13,13 +13,27 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand"><img src="/icon-192.png" alt="" width="34" height="34">ModelFlow</div>
-    <nav id="actions" class="actions" aria-label="Workspace" hidden>
-      <button id="recents-toggle" class="quiet mobile-only" type="button" aria-controls="recents" aria-expanded="false">Chats</button>
-      <button id="approvals-toggle" class="quiet approvals-toggle" type="button">
-        <span>Approvals</span><span id="approval-count" class="count" hidden></span>
+    <div class="brand-group">
+      <button id="menu-toggle" class="quiet icon-button" type="button" aria-label="Workspace menu"
+              aria-controls="workspace-menu" aria-expanded="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
       </button>
-      <button id="sign-out" class="quiet" type="button">Sign out</button>
+      <nav id="workspace-menu" class="workspace-menu" aria-label="Workspace menu" hidden>
+        <button id="recents-toggle" class="quiet menu-item" type="button" aria-controls="recents">Chats</button>
+        <button id="menu-approvals" class="quiet menu-item" type="button" aria-haspopup="dialog">
+          Approvals<span id="menu-approval-count" class="count" hidden></span>
+        </button>
+        <button id="sign-out" class="quiet menu-item menu-sign-out" type="button">Sign out</button>
+      </nav>
+      <div class="brand"><img src="/icon-192.png" alt="" width="34" height="34">ModelFlow</div>
+    </div>
+    <nav id="actions" class="actions" aria-label="Workspace" hidden>
+      <button id="usage-toggle" class="quiet" type="button" aria-haspopup="dialog">Usage</button>
+      <button id="approvals-toggle" class="quiet icon-button approvals-toggle" type="button"
+              aria-label="Approvals" aria-haspopup="dialog">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/></svg>
+        <span id="approval-count" class="count" aria-hidden="true" hidden></span>
+      </button>
     </nav>
   </header>
 
@@ -37,6 +51,7 @@
 
   <div id="workspace" class="workspace" hidden>
     <aside id="recents" class="recents" aria-labelledby="recents-title">
+      <button id="back-to-chat" class="quiet back-to-chat" type="button">← Back to chat</button>
       <button id="new-chat" class="primary new-chat" type="button"><span aria-hidden="true">＋</span> New chat</button>
       <h2 id="recents-title">Recent chats</h2>
       <p id="no-recents" class="side-empty" hidden>Saved conversations appear here.</p>
@@ -46,9 +61,10 @@
     <main id="conversation" class="conversation">
       <header class="conversation-head">
         <h1 id="chat-title" tabindex="-1">New chat</h1>
-        <span id="routing-status" class="routing-status" hidden></span>
-        <span id="run-status" class="run-status" role="status" hidden></span>
-        <button id="stop-run" class="quiet stop-run" type="button" hidden>Stop</button>
+        <span id="run-status" class="sr-only" role="status"></span>
+        <div id="routing-status" class="routing-status" hidden>
+          <span id="routed-model" class="routed-model"></span>
+        </div>
       </header>
       <p id="workspace-status" class="workspace-status" role="status" hidden></p>
       <div id="transcript" class="transcript" role="region" aria-label="Conversation transcript" tabindex="0">
@@ -61,14 +77,83 @@
         <div id="live-messages" class="messages"></div>
       </div>
       <form id="composer" class="composer">
-        <label class="sr-only" for="message">Message</label>
-        <textarea id="message" placeholder="Message ModelFlow" rows="1" maxlength="64000" required></textarea>
-        <button class="primary send" type="submit" aria-label="Send message">
-          <span>Send</span><span class="send-arrow" aria-hidden="true">↑</span>
-        </button>
+        <div id="command-picker" class="command-picker" hidden>
+          <p class="command-picker-label">Commands</p>
+          <div id="command-options" class="command-list" role="listbox" aria-label="Slash commands"></div>
+        </div>
+        <div class="composer-card">
+          <label class="sr-only" for="message">Message</label>
+          <textarea id="message" placeholder="Message or type /" rows="1" maxlength="64000" required
+                    aria-autocomplete="list" aria-controls="command-options"></textarea>
+          <div class="composer-toolbar">
+            <div class="composer-options">
+              <div id="model-control" class="model-control">
+                <button id="model-picker" class="settings-button" type="button" aria-haspopup="listbox"
+                        aria-expanded="false" aria-controls="model-options" aria-labelledby="model-label model-choice" disabled>
+                  <span id="model-label" class="settings-label">Model</span>
+                  <span id="model-choice">Automatic</span>
+                  <span class="model-chevron" aria-hidden="true"></span>
+                </button>
+                <div id="model-options" class="model-options" role="listbox" aria-label="Routing model" hidden>
+                  <div class="model-choice" role="option" data-model="" tabindex="-1" aria-selected="true">
+                    <span>Automatic</span><span class="model-detail">Chooses a model for each message</span>
+                  </div>
+                  <div class="model-choice" role="option" data-model="LOCAL" tabindex="-1" aria-selected="false">
+                    <span>Local</span><span class="model-detail">Runs on your Mac</span>
+                  </div>
+                  <div class="model-choice" role="option" data-model="CLOUD_FAST" tabindex="-1" aria-selected="false">
+                    <span>Fast cloud</span><span class="model-detail">Optimized for speed</span>
+                  </div>
+                  <div class="model-choice" role="option" data-model="CLOUD_STRONG" tabindex="-1" aria-selected="false">
+                    <span>Strong cloud</span><span class="model-detail">For more demanding tasks</span>
+                  </div>
+                </div>
+              </div>
+              <label class="thinking-option" title="Applies to local replies and may increase response time.">
+                <input id="local-thinking" class="sr-only" type="checkbox" role="switch" aria-describedby="thinking-hint" disabled>
+                <span class="thinking-switch" aria-hidden="true"></span>
+                <span>Local thinking</span>
+              </label>
+              <span id="thinking-hint" class="sr-only">Applies to local replies and may increase response time.</span>
+            </div>
+            <div class="composer-actions">
+              <button id="stop-run" class="quiet stop-run" type="button" aria-label="Stop generation" hidden>
+                <span class="stop-square" aria-hidden="true"></span><span id="stop-label">Stop</span>
+              </button>
+              <button id="start-recording" class="quiet record" type="button" aria-label="Record voice message"
+                      title="Record voice message" disabled>
+                <span class="microphone-icon" aria-hidden="true"></span>
+              </button>
+              <button id="send-message" class="primary send" type="submit" aria-label="Send message">
+                <span class="send-label">Send</span><span class="send-arrow" aria-hidden="true">↑</span>
+              </button>
+              <button id="stop-recording" class="primary send" type="button" hidden>Stop recording</button>
+            </div>
+          </div>
+        </div>
       </form>
     </main>
   </div>
+
+  <section id="approval-popup" class="approval-popup" aria-labelledby="approval-popup-title" hidden>
+    <header class="approval-popup-head">
+      <h2 id="approval-popup-title">Approval requested</h2>
+      <button id="dismiss-approval" class="quiet dismiss-approval" type="button" aria-label="Dismiss approval popup">×</button>
+    </header>
+    <p id="approval-popup-chat" class="approval-expiry"></p>
+    <pre id="approval-popup-action" class="approval-action"></pre>
+    <div id="approval-popup-buttons" class="approval-buttons"></div>
+    <p id="approval-popup-feedback" class="approval-feedback" role="status" hidden></p>
+  </section>
+  <p id="approval-announcement" class="sr-only" role="status"></p>
+
+  <dialog id="command-dialog" class="command-dialog" aria-labelledby="command-title">
+    <header class="dialog-head">
+      <h2 id="command-title">Commands</h2>
+      <form method="dialog"><button class="quiet" type="submit" autofocus>Close</button></form>
+    </header>
+    <div id="command-content" class="command-list"></div>
+  </dialog>
 
   <dialog id="approvals-dialog" class="approvals" aria-labelledby="approvals-title">
     <header class="dialog-head">
@@ -78,6 +163,42 @@
     <p id="approval-feedback" class="approval-feedback" role="status" hidden></p>
     <p id="no-approvals" class="no-approvals">No pending approvals.</p>
     <div id="approval-list"></div>
+  </dialog>
+
+  <dialog id="usage-dialog" class="usage-dashboard" aria-labelledby="usage-title">
+    <header class="dialog-head">
+      <h2 id="usage-title">Token usage</h2>
+      <form method="dialog"><button class="quiet" type="submit">Close</button></form>
+    </header>
+    <div class="usage-toolbar">
+      <div class="usage-scopes" role="group" aria-label="Usage range">
+        <button id="usage-chat" class="quiet" type="button" aria-pressed="true" autofocus>This chat</button>
+        <button id="usage-all" class="quiet" type="button" aria-pressed="false">All saved chats</button>
+      </div>
+      <button id="usage-refresh" class="quiet" type="button">Refresh</button>
+    </div>
+    <p id="usage-status" class="usage-status" role="status" hidden></p>
+    <div id="usage-report" hidden>
+      <p id="usage-context" class="usage-context"></p>
+      <dl id="usage-metrics" class="usage-metrics"></dl>
+      <p id="usage-notes" class="usage-notes" hidden></p>
+      <section id="usage-breakdown" class="usage-breakdown" aria-labelledby="usage-model-title" hidden>
+        <h3 id="usage-model-title">Usage by model</h3>
+        <div class="usage-table-scroll" role="region" aria-label="Model usage table" tabindex="0">
+          <table class="usage-table" aria-labelledby="usage-model-title">
+            <thead><tr>
+              <th scope="col">Model</th>
+              <th scope="col">Input</th>
+              <th scope="col">Output</th>
+              <th scope="col">Tokens</th>
+              <th scope="col" class="usage-wide">Streams</th>
+              <th scope="col" class="usage-wide">Coverage</th>
+            </tr></thead>
+            <tbody id="usage-models"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
   </dialog>
 
   <noscript><p class="no-script">Turn on JavaScript in Safari to use ModelFlow.</p></noscript>

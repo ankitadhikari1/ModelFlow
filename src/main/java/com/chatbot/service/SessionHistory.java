@@ -24,6 +24,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import com.chatbot.router.ModelType;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 @Service
@@ -39,7 +40,8 @@ public class SessionHistory {
 		this.directory = Path.of(directory);
 	}
 
-	synchronized void save(UUID id, List<Turn> turns, int inheritedTurns, int expectedSavedTurns) throws IOException {
+	synchronized List<Turn> save(UUID id, List<Turn> turns, int inheritedTurns, int expectedSavedTurns)
+			throws IOException {
 		Files.createDirectories(directory);
 		Path target = directory.resolve(id + ".json");
 		try (FileChannel channel = FileChannel.open(directory.resolve(id + ".lock"),
@@ -48,14 +50,11 @@ public class SessionHistory {
 			if (Files.exists(target)) {
 				List<Turn> saved = read(target).turns();
 				// Only turns already present when this window last loaded or saved can be shared.
-				int limit = Math.min(expectedSavedTurns, Math.min(saved.size(), turns.size()));
-				int sharedTurns = 0;
-				while (sharedTurns < limit && saved.get(sharedTurns).equals(turns.get(sharedTurns))) {
-					sharedTurns++;
+				SharedHistory shared = mergePrivacy(saved, turns, expectedSavedTurns);
+				if (saved.size() != expectedSavedTurns || shared.count() != saved.size()) {
+					throw new ConflictException(shared.count(), shared.turns());
 				}
-				if (saved.size() != expectedSavedTurns || sharedTurns != saved.size()) {
-					throw new ConflictException(sharedTurns);
-				}
+				turns = shared.turns();
 			}
 
 			Path temporary = Files.createTempFile(directory, id.toString(), ".tmp");
@@ -65,9 +64,45 @@ public class SessionHistory {
 			} finally {
 				Files.deleteIfExists(temporary);
 			}
+			return turns;
 		} catch (OverlappingFileLockException exception) {
 			throw new IOException("This session is being saved in another window.", exception);
 		}
+	}
+
+	List<Turn> syncPrivacy(UUID id, List<Turn> turns, int expectedSavedTurns) throws IOException {
+		if (expectedSavedTurns == 0) {
+			return turns;
+		}
+		try {
+			return mergePrivacy(read(directory.resolve(id + ".json")).turns(), turns, expectedSavedTurns).turns();
+		} catch (NoSuchFileException exception) {
+			return turns;
+		}
+	}
+
+	private static SharedHistory mergePrivacy(List<Turn> saved, List<Turn> turns, int expectedSavedTurns) {
+		int limit = Math.min(expectedSavedTurns, Math.min(saved.size(), turns.size()));
+		int count = 0;
+		List<Turn> merged = null;
+		while (count < limit) {
+			Turn current = turns.get(count);
+			Turn stored = saved.get(count);
+			if (!current.equals(stored) && !current.withPrivateContext().equals(stored.withPrivateContext())) {
+				break;
+			}
+			if (stored.privateContext() && !current.privateContext()) {
+				if (merged == null) {
+					merged = new ArrayList<>(turns);
+				}
+				merged.set(count, stored);
+			}
+			count++;
+		}
+		return new SharedHistory(count, merged == null ? turns : List.copyOf(merged));
+	}
+
+	private record SharedHistory(int count, List<Turn> turns) {
 	}
 
 	public List<Summary> list() throws IOException {
@@ -149,23 +184,31 @@ public class SessionHistory {
 	}
 
 	private Session read(Path path) throws IOException {
-		Session session = json.readValue(path.toFile(), Session.class);
-		if (session == null || !path.getFileName().toString().equals(session.id() + ".json")) {
-			throw new IOException("Invalid session file " + path.getFileName());
+		try (var input = Files.newInputStream(path)) {
+			Session session = json.readValue(input, Session.class);
+			if (session == null || !path.getFileName().toString().equals(session.id() + ".json")) {
+				throw new IOException("Invalid session file " + path.getFileName());
+			}
+			return session;
 		}
-		return session;
 	}
 
 	static final class ConflictException extends IOException {
 		private final int sharedTurns;
+		private final List<Turn> turns;
 
-		ConflictException(int sharedTurns) {
+		ConflictException(int sharedTurns, List<Turn> turns) {
 			super("This session was updated in another window.");
 			this.sharedTurns = sharedTurns;
+			this.turns = turns;
 		}
 
 		int sharedTurns() {
 			return sharedTurns;
+		}
+
+		List<Turn> turns() {
+			return turns;
 		}
 	}
 
@@ -179,16 +222,16 @@ public class SessionHistory {
 		}
 	}
 
-	// Legacy turns lack eligibility metadata. Their replies may contain local context, even on a cloud tier.
+	@JsonIgnoreProperties("cloudContextEligible")
 	public record Turn(String user, String assistant, ModelType model, List<ModelUsage> usage,
-			boolean cloudContextEligible) {
+			boolean privateContext, List<FileChange> fileChanges) {
 
 		public Turn(String user, String assistant, ModelType model) {
 			this(user, assistant, model, List.of());
 		}
 
 		public Turn(String user, String assistant, ModelType model, List<ModelUsage> usage) {
-			this(user, assistant, model, usage, false);
+			this(user, assistant, model, usage, false, List.of());
 		}
 
 		public Turn {
@@ -196,6 +239,11 @@ public class SessionHistory {
 			Objects.requireNonNull(assistant);
 			Objects.requireNonNull(model);
 			usage = usage == null ? List.of() : List.copyOf(usage);
+			fileChanges = fileChanges == null ? List.of() : List.copyOf(fileChanges);
+		}
+
+		Turn withPrivateContext() {
+			return privateContext ? this : new Turn(user, assistant, model, usage, true, fileChanges);
 		}
 	}
 

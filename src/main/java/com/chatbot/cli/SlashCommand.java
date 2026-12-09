@@ -3,10 +3,12 @@ package com.chatbot.cli;
 import java.util.List;
 import java.util.Locale;
 
-record SlashCommand(String name, String description, boolean takesArgument) {
+import com.chatbot.router.ModelType;
+
+public record SlashCommand(String name, String description, boolean takesArgument) {
 
 	static final int NAME_COLUMN_WIDTH = 12;
-	static final List<SlashCommand> ALL = List.of(
+	public static final List<SlashCommand> ALL = List.of(
 			new SlashCommand("/help", "Show the command list"),
 			new SlashCommand("/listen", "Speak a message (press Enter to stop)"),
 			new SlashCommand("/speak", "Toggle voice read-aloud"),
@@ -15,8 +17,10 @@ record SlashCommand(String name, String description, boolean takesArgument) {
 			new SlashCommand("/cloud", "Pin routing to the strong cloud model"),
 			new SlashCommand("/auto", "Restore automatic model routing"),
 			new SlashCommand("/team", "Split a task across parallel subagents", true),
+			new SlashCommand("/diff", "Show the latest file changes"),
 			new SlashCommand("/usage", "Show session token usage by model"),
 			new SlashCommand("/usage all", "Show token usage across saved sessions"),
+			new SlashCommand("/privacy", "Exclude the last exchange or send /privacy <message>", true),
 			new SlashCommand("/history", "List saved sessions"),
 			new SlashCommand("/resume", "Open a saved session by ID", true),
 			new SlashCommand("/new", "Start a new conversation"),
@@ -28,13 +32,48 @@ record SlashCommand(String name, String description, boolean takesArgument) {
 		this(name, description, false);
 	}
 
-	static boolean isKnown(String name) {
-		return ALL.stream().anyMatch(command -> command.name().equalsIgnoreCase(name));
+	public static Invocation parse(String text) {
+		String[] parts = text.strip().split("\\s+", 2);
+		return new Invocation(parts[0], parts.length == 2 ? parts[1] : "");
 	}
 
-	static boolean acceptsArgument(String name) {
-		String normalized = name.toLowerCase(Locale.ROOT);
-		return ALL.stream().anyMatch(command -> command.name().startsWith(normalized + " ")
-				|| (command.takesArgument() && command.name().equals(normalized)));
+	public record Invocation(String enteredName, String argument) {
+
+		public String name() {
+			return enteredName.toLowerCase(Locale.ROOT);
+		}
+
+		public boolean known() {
+			return ALL.stream().anyMatch(command -> command.name().equalsIgnoreCase(enteredName));
+		}
+
+		public String argumentError() {
+			if (argument.isBlank()) {
+				return null;
+			}
+			String name = name();
+			boolean acceptsArgument = ALL.stream().anyMatch(command -> command.name().startsWith(name + " ")
+					|| (command.takesArgument() && command.name().equals(name)));
+			return acceptsArgument ? null : enteredName + " does not take arguments. Use " + enteredName + ".";
+		}
+
+		public ModelType routingOverride() {
+			return switch (name()) {
+				case "/local" -> ModelType.LOCAL;
+				case "/fast" -> ModelType.CLOUD_FAST;
+				case "/cloud" -> ModelType.CLOUD_STRONG;
+				case "/auto" -> null;
+				default -> throw new IllegalArgumentException("Not a routing command: " + enteredName);
+			};
+		}
+
+		public String routingMessage() {
+			return switch (routingOverride()) {
+				case LOCAL -> "Routing mode: pinned to local model";
+				case CLOUD_FAST -> "Routing mode: pinned to fast cloud model";
+				case CLOUD_STRONG -> "Routing mode: pinned to strong cloud model";
+				case null -> "Routing mode: automatic";
+			};
+		}
 	}
 }

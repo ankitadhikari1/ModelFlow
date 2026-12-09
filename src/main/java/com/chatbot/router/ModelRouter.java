@@ -25,6 +25,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import com.chatbot.dto.ModelDecision;
+import com.fasterxml.jackson.core.io.JsonStringEncoder;
 
 @Service
 public class ModelRouter {
@@ -37,8 +38,35 @@ public class ModelRouter {
 	private static final Pattern STACK_OR_CODE_PATTERN = Pattern.compile(
 			"```|\\b(?:Exception|Error|Traceback|Caused by:|NullPointerException|StackOverflowError)\\b|\\bat\\s+[\\w.$]+\\(");
 
+	private static final Pattern CLOCK_QUESTION = Pattern.compile(
+			"(?:what(?: is|'s) the (?:current |local )?time|what time is it)(?: (?:now|right now))?[?!.]*",
+			Pattern.CASE_INSENSITIVE);
+
+	public static boolean isClockQuestion(String message) {
+		return message != null && message.length() < 80 && CLOCK_QUESTION.matcher(message.strip()).matches();
+	}
+
+	// Anchored forms keep independent, bounded tasks out of the classifier and history-size gate.
+	private static final Pattern PROFILE_QUESTION = Pattern.compile(
+			"(?:what(?: is|'s) my (?:name|preferred name|time ?zone|preferred language)|"
+			+ "what do you (?:know|remember) about me|what are my (?:preferences|saved preferences))[?.!]*",
+			Pattern.CASE_INSENSITIVE);
+	private static final Pattern DEFINITION = Pattern.compile(
+			"(?:define|what (?:is|are)|what does) [\\p{L}\\p{N}+#-]+(?: [\\p{L}\\p{N}+#-]+){0,5}[?.!]*",
+			Pattern.CASE_INSENSITIVE);
+	private static final Pattern DEFINITION_EXCLUSION = Pattern.compile(
+			"\\b(?:my|our|this|that|it|the|today|latest|current|and|or|best|worth|cost|price|status|version|population)\\b",
+			Pattern.CASE_INSENSITIVE);
+	private static final Pattern TRANSFORM = Pattern.compile(
+			"^(?:please )?(?:summari[sz]e|translate|proofread|reformat)\\b[^:\\n]{0,80}[:\\n]\\s*\\S",
+			Pattern.CASE_INSENSITIVE);
+	private static final Pattern ENGINEERING = Pattern.compile(
+			"\\b(?:design|implement|build|optimi[sz]e|migrate|analy[sz]e)\\b", Pattern.CASE_INSENSITIVE);
+	private static final Pattern CONSTRAINT = Pattern.compile(
+			"\\b(?:distributed|concurren(?:t|cy)|latency|throughput|backward compatib\\w*|multi[- ]region|"
+			+ "race condition|fault[- ]toleran\\w*|then|across services)\\b", Pattern.CASE_INSENSITIVE);
 	private static final Pattern FOLLOWUP_CUE_PATTERN = Pattern.compile(
-			"\\b(?:it|that|this|those|these|they|why|how|fix|try|explain|still|same|another|more|instead|again|line)\\b",
+			"\\b(?:it|that|this|those|these|they|still|same|instead|again)\\b|^(?:continue|why|how so|try again|tell me more)[?!.]*$",
 			Pattern.CASE_INSENSITIVE);
 
 	private final LayaDecisionClient layaClient;
@@ -126,9 +154,12 @@ public class ModelRouter {
 			boolean fromCache = cached != null;
 			ModelDecision decision = fromCache ? cached : layaClient.decide(trimmed, layaHistory);
 
-			if (decision == null || decision.probabilities() == null) {
+			Double cloudProbability = decision == null || decision.probabilities() == null
+					? null : decision.probabilities().get("CLOUD");
+			if (cloudProbability == null || !Double.isFinite(cloudProbability)
+					|| cloudProbability < 0 || cloudProbability > 1) {
 				ModelType fallback = fallbackModel(previousModel);
-				log.debug("Routing: no probabilities from Laya ({}), using {}", decision, fallback);
+				log.debug("Routing: invalid probabilities from Laya ({}), using {}", decision, fallback);
 				recordTelemetry(fallback, "fallback", null, startNanos, trimmed);
 				return fallback;
 			}
@@ -137,7 +168,6 @@ public class ModelRouter {
 				decisionCache.put(cacheKey, decision);
 			}
 
-			Double cloudProbability = decision.probabilities().get("CLOUD");
 			ModelType route = classifyCloudTier(cloudProbability);
 			String source = fromCache ? "laya-cache" : "laya";
 			log.debug("Routing: message='{}' P(CLOUD)={} thresholds=[{}, {}] source={} -> {}", preview(trimmed),
@@ -172,8 +202,8 @@ public class ModelRouter {
 		return System.currentTimeMillis() < cloudCircuitOpenUntilMs;
 	}
 
-	private ModelType classifyCloudTier(Double cloudProbability) {
-		if (cloudProbability == null || cloudProbability < cloudProbabilityThreshold) {
+	private ModelType classifyCloudTier(double cloudProbability) {
+		if (cloudProbability < cloudProbabilityThreshold) {
 			return ModelType.LOCAL;
 		}
 		return cloudProbability >= cloudStrongProbabilityThreshold
@@ -182,13 +212,31 @@ public class ModelRouter {
 	}
 
 	private ModelType preRoute(String message, List<Message> history) {
-		if (message.isEmpty()) {
+		if (message.isEmpty() || isClockQuestion(message) || PROFILE_QUESTION.matcher(message).matches()) {
 			return ModelType.LOCAL;
 		}
 
-		String normalized = message.toLowerCase(Locale.ROOT).replaceAll("[!?.]+$", "").trim();
+		int end = message.length();
+		while (end > 0 && "!?. ".indexOf(message.charAt(end - 1)) >= 0) {
+			end--;
+		}
+		String normalized = message.substring(0, end).trim().toLowerCase(Locale.ROOT);
 		if (trivialLocalMessages.contains(normalized)) {
 			return ModelType.LOCAL;
+		}
+
+		if (DEFINITION.matcher(message).matches() && !DEFINITION_EXCLUSION.matcher(message).find()
+				&& !cloudFastIntentPattern.matcher(message).find()) {
+			return ModelType.LOCAL;
+		}
+
+		boolean constrainedEngineering = ENGINEERING.matcher(message).find() && CONSTRAINT.matcher(message).find();
+		if (constrainedEngineering || STACK_OR_CODE_PATTERN.matcher(message).find() || complexIntentPattern.matcher(message).find()) {
+			return ModelType.CLOUD_STRONG;
+		}
+
+		if (cloudFastIntentPattern.matcher(message).find() || TRANSFORM.matcher(message).find()) {
+			return ModelType.CLOUD_FAST;
 		}
 
 		if (message.length() >= properties.getCloudMinCharLength()
@@ -196,15 +244,7 @@ public class ModelRouter {
 			return ModelType.CLOUD_STRONG;
 		}
 
-		if (STACK_OR_CODE_PATTERN.matcher(message).find() || complexIntentPattern.matcher(message).find()) {
-			return ModelType.CLOUD_STRONG;
-		}
-
-		if (cloudFastIntentPattern.matcher(message).find()) {
-			return ModelType.CLOUD_FAST;
-		}
-
-		if (totalHistoryChars(history) + message.length() >= properties.getHistoryCloudCharBudget()) {
+		if (reachesHistoryBudget(history, (long) properties.getHistoryCloudCharBudget() - message.length())) {
 			return ModelType.CLOUD_STRONG;
 		}
 
@@ -262,7 +302,7 @@ public class ModelRouter {
 					source,
 					pCloud == null ? "null" : String.format(Locale.ROOT, "%.4f", pCloud),
 					latencyMs,
-					escapeJson(preview(message)));
+					new String(JsonStringEncoder.getInstance().quoteAsString(preview(message))));
 			Path path = Path.of(telemetryFile);
 			if (path.getParent() != null) {
 				Files.createDirectories(path.getParent());
@@ -271,13 +311,6 @@ public class ModelRouter {
 		} catch (Exception e) {
 			log.debug("Failed to write routing telemetry: {}", e.toString());
 		}
-	}
-
-	private static String escapeJson(String s) {
-		return s.replace("\\", "\\\\")
-				.replace("\"", "\\\"")
-				.replace("\n", "\\n")
-				.replace("\r", "\\r");
 	}
 
 	private static ModelType fallbackModel(ModelType previousModel) {
@@ -294,15 +327,17 @@ public class ModelRouter {
 		return lines;
 	}
 
-	private static int totalHistoryChars(List<Message> history) {
-		int total = 0;
+	private static boolean reachesHistoryBudget(List<Message> history, long remaining) {
 		for (Message msg : history) {
 			String text = msg.getText();
 			if (text != null) {
-				total += text.length();
+				remaining -= text.length();
+				if (remaining <= 0) {
+					return true;
+				}
 			}
 		}
-		return total;
+		return remaining <= 0;
 	}
 
 	private static String preview(String message) {

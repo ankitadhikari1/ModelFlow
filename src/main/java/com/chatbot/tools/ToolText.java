@@ -34,15 +34,10 @@ public final class ToolText {
 		return text.substring(0, maxChars) + "\n...[truncated, " + (text.length() - maxChars) + " more characters]";
 	}
 
-	/** Shows the user what the agent is doing, e.g. "● Explored '*.pdf' in /Users/..." */
-	public static void announce(String text) {
-		announce(text, "");
-	}
-
 	/** Shows the user what the agent is doing with a bold verb and detail. */
 	public static void announce(String action, String detail) {
 		ChatRun run = ChatRun.currentToolRun();
-		if (run != null && !run.terminal()) {
+		if (run != null) {
 			return;
 		}
 		OutputListener active = listener;

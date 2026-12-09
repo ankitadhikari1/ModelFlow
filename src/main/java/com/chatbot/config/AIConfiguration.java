@@ -25,14 +25,6 @@ public class AIConfiguration {
 		return ChatClient.builder(model).defaultOptions(options).build();
 	}
 
-	@Bean("memoryChatClient")
-	public ChatClient memoryChatClient(OllamaChatModel model) {
-		// Background memory distillation should be fast and never spend 20-30s thinking.
-		return ChatClient.builder(model)
-				.defaultOptions(OllamaChatOptions.builder().disableThinking())
-				.build();
-	}
-
 	@Bean("cloudFastChatClient")
 	public ChatClient cloudFastChatClient(OpenAiChatModel model,
 			@Value("${agent.cloud.fast-model:gpt-4.1-mini}") String fastModel) {

@@ -88,6 +88,8 @@ final class CommandLineEditor extends LineReaderImpl {
 		if (viewport != null) {
 			bindScroll(keys, "chat-page-up", Capability.key_ppage, "\033[5~", 1);
 			bindScroll(keys, "chat-page-down", Capability.key_npage, "\033[6~", -1);
+			getWidgets().put("chat-toggle-diff", viewport::toggleVisibleDiff);
+			keys.bind(new Reference("chat-toggle-diff"), KeyMap.ctrl('X') + "d");
 			keys.bind(new Reference(UP_LINE_OR_HISTORY), KeyMap.ctrl('P'));
 			keys.bind(new Reference(DOWN_LINE_OR_HISTORY), KeyMap.ctrl('N'));
 			if (terminal.hasMouseSupport()) {
@@ -308,6 +310,24 @@ final class CommandLineEditor extends LineReaderImpl {
 		}
 	}
 
+	boolean showDiff(TerminalDiff diff) {
+		if (viewport == null) {
+			return false;
+		}
+		lock.lock();
+		try {
+			if (!outputLine.isEmpty()) {
+				viewport.append(outputLine.toString());
+				outputLine.setLength(0);
+			}
+			viewport.appendDiff(diff);
+			redisplay(true);
+			return true;
+		} finally {
+			lock.unlock();
+		}
+	}
+
 	void closeViewport() {
 		if (viewport != null) {
 			lock.lock();
@@ -317,6 +337,22 @@ final class CommandLineEditor extends LineReaderImpl {
 			} finally {
 				lock.unlock();
 			}
+		}
+	}
+
+	void resetTranscript() {
+		lock.lock();
+		try {
+			outputLine.setLength(0);
+			status = "";
+			if (viewport == null) {
+				super.clearScreen();
+			} else {
+				viewport.resetTranscript();
+			}
+			redisplay(true);
+		} finally {
+			lock.unlock();
 		}
 	}
 

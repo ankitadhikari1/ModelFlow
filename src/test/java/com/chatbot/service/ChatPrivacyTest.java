@@ -6,7 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
@@ -33,6 +37,7 @@ import com.chatbot.router.ModelType;
 import com.chatbot.tools.DateTimeTools;
 import com.chatbot.tools.FileTools;
 import com.chatbot.tools.SystemTools;
+import com.chatbot.tools.ToolCatalog;
 import com.chatbot.tools.WebSearchTools;
 
 import reactor.core.publisher.Flux;
@@ -53,12 +58,12 @@ class ChatPrivacyTest {
 	}
 
 	@Test
-	void switchingToCloudExcludesMemoryAndUnverifiedHistoryAcrossRestarts() throws IOException {
+	void switchingModelsSharesLegacyAndNewTurnsAcrossRestarts() throws IOException {
 		UUID id = UUID.randomUUID();
 		Files.writeString(directory.resolve(id + ".json"), """
 				{"id":"%s","updatedAtMillis":1,"turns":[
 				  {"user":"Old local request","assistant":"Old local reply","model":"LOCAL"},
-				  {"user":"Old cloud request","assistant":"Unverified old cloud reply","model":"CLOUD_FAST"}
+				  {"user":"Old cloud request","assistant":"Old cloud reply","model":"CLOUD_FAST","cloudContextEligible":false}
 				]}
 				""".formatted(id));
 
@@ -85,11 +90,11 @@ class ChatPrivacyTest {
 		reopened.setForcedModel(ModelType.CLOUD_STRONG);
 		assertEquals(ModelType.CLOUD_STRONG, send(reopened, "Cloud follow-up").model());
 
-		assertEquals(List.of("Old local request", "Old local reply", "Old cloud request",
-				"Unverified old cloud reply", "New local request"), conversation(localPrompts.getFirst()));
+		List<String> legacyHistory = List.of("Old local request", "Old local reply", "Old cloud request", "Old cloud reply");
+		assertEquals(with(legacyHistory, "New local request"), conversation(localPrompts.getFirst()));
 		assertTrue(localPrompts.getFirst().getSystemMessage().getText().contains("Saved memory marker"));
-		assertEquals(List.of(List.of("New cloud request"),
-				List.of("New cloud request", "New cloud reply", "Cloud follow-up")),
+		List<String> cloudHistory = with(legacyHistory, "New local request", "New local reply", "New cloud request");
+		assertEquals(List.of(cloudHistory, with(cloudHistory, "New cloud reply", "Cloud follow-up")),
 				cloudPrompts.stream().map(ChatPrivacyTest::conversation).toList());
 		for (Prompt prompt : cloudPrompts) {
 			assertFalse(prompt.getSystemMessage().getText().contains("Saved memory marker"));
@@ -98,13 +103,50 @@ class ChatPrivacyTest {
 	}
 
 	@Test
-	void cloudTeamUsesEligibleHistoryForPlanningAndTheFinalReply() throws IOException {
+	void privateTurnsStayInTheTranscriptButAreExcludedFromRoutingAndAllModels() throws IOException {
+		List<List<String>> prompts = new ArrayList<>();
+		ChatClient client = client(prompt -> {
+			prompts.add(conversation(prompt));
+			return answer("Reply to " + prompt.getUserMessage().getText());
+		});
+		ModelRouter router = mock(ModelRouter.class);
+		when(router.route(anyString(), anyList(), any())).thenReturn(ModelType.LOCAL);
+		ChatService chat = chat(client, client, router);
+		UUID id = chat.activeSessionId();
+		send(chat, "Shared topic");
+		chat.setForcedModel(ModelType.CLOUD_FAST);
+		chat.chat("One-off topic", model -> {}, text -> {}, text -> {}, null, new ChatControl(null, true));
+		chat.setForcedModel(null);
+		send(chat, "Local follow-up");
+		verify(memory, never()).processMessage("One-off topic");
+		verify(router).route(eq("Local follow-up"), argThat(history ->
+				history.stream().map(Message::getText).toList().equals(List.of("Shared topic", "Reply to Shared topic"))),
+				eq(ModelType.LOCAL));
+
+		ChatService alreadyOpen = chat(client, client);
+		alreadyOpen.resumeSession(id.toString());
+		chat.excludeLatestTurn(id);
+		alreadyOpen.setForcedModel(ModelType.CLOUD_STRONG);
+		send(alreadyOpen, "Cloud follow-up");
+
+		assertEquals(List.of(List.of("Shared topic"),
+				List.of("Shared topic", "Reply to Shared topic", "One-off topic"),
+				List.of("Shared topic", "Reply to Shared topic", "Local follow-up"),
+				List.of("Shared topic", "Reply to Shared topic", "Cloud follow-up")), prompts);
+		List<SessionHistory.Turn> saved = archive.load(id.toString()).turns();
+		assertEquals(List.of("Shared topic", "One-off topic", "Local follow-up", "Cloud follow-up"),
+				saved.stream().map(SessionHistory.Turn::user).toList());
+		assertEquals(List.of(false, true, true, false), saved.stream().map(SessionHistory.Turn::privateContext).toList());
+	}
+
+	@Test
+	void cloudTeamUsesSharedHistoryForPlanningAndTheFinalReply() throws IOException {
 		String task = "Compare storage options";
 		ChatClient cloud = client(prompt -> {
 			String request = prompt.getUserMessage().getText();
 			assertFalse(prompt.getSystemMessage().getText().contains("Saved memory marker"));
 			if (request.equals(task)) {
-				assertEquals(List.of("Cloud context", "Cloud reply", task), conversation(prompt));
+				assertEquals(List.of("Cloud context", "Cloud reply", "Local context", "Local reply", task), conversation(prompt));
 				return answer("[\"Compare setup\", \"Compare backups\"]");
 			}
 			if (request.equals("Compare setup") || request.equals("Compare backups")) {
@@ -114,7 +156,7 @@ class ChatPrivacyTest {
 
 			assertTrue(request.contains("Research result for Compare setup"), request);
 			assertTrue(request.contains("Research result for Compare backups"), request);
-			assertEquals(List.of("Cloud context", "Cloud reply", request), conversation(prompt));
+			assertEquals(List.of("Cloud context", "Cloud reply", "Local context", "Local reply", request), conversation(prompt));
 			return answer("Cloud team reply");
 		});
 
@@ -134,7 +176,7 @@ class ChatPrivacyTest {
 		ChatClient local = client(prompt -> {
 			String request = prompt.getUserMessage().getText();
 			if (request.equals(task)) {
-				assertEquals(List.of("Cloud context", "Cloud reply", "Private topic", "Private reply", task),
+				assertEquals(List.of("Cloud context", "Cloud reply", "Local context", "Local reply", task),
 						conversation(prompt));
 				return answer("[\"Read private context\", \"Summarize private context\"]");
 			}
@@ -146,7 +188,7 @@ class ChatPrivacyTest {
 		});
 		ChatClient cloud = client(prompt -> {
 			assertFalse(prompt.getSystemMessage().getText().contains("Saved memory marker"));
-			assertEquals(List.of("Cloud context", "Cloud reply", task), conversation(prompt));
+			assertEquals(List.of("Cloud context", "Cloud reply", "Local context", "Local reply", task), conversation(prompt));
 			return answer("Cloud fallback reply");
 		});
 
@@ -160,16 +202,27 @@ class ChatPrivacyTest {
 
 	private String mixedSession() throws IOException {
 		UUID id = UUID.randomUUID();
-		archive.save(id, List.of(new SessionHistory.Turn("Cloud context", "Cloud reply", ModelType.CLOUD_FAST,
-				List.of(), true), new SessionHistory.Turn("Private topic", "Private reply", ModelType.LOCAL)), 0, 0);
+		archive.save(id, List.of(new SessionHistory.Turn("Cloud context", "Cloud reply", ModelType.CLOUD_FAST),
+				new SessionHistory.Turn("Local context", "Local reply", ModelType.LOCAL),
+				new SessionHistory.Turn("Private topic", "Private reply", ModelType.LOCAL).withPrivateContext()), 0, 0);
 		return id.toString();
 	}
 
 	private ChatService chat(ChatClient local, ChatClient cloud) {
 		ModelRouter router = mock(ModelRouter.class);
 		when(router.route(anyString(), anyList(), any())).thenReturn(ModelType.LOCAL);
-		return new ChatService(local, cloud, cloud, router, memory, archive, new DateTimeTools(),
-				new FileTools(null, null, ""), new SystemTools(null, null), new WebSearchTools(""));
+		return chat(local, cloud, router);
+	}
+
+	private ChatService chat(ChatClient local, ChatClient cloud, ModelRouter router) {
+		return new ChatService(local, cloud, cloud, router, memory, archive, new ToolCatalog(new DateTimeTools(),
+				new FileTools(null, null, ""), new SystemTools(null, null), new WebSearchTools(""), List.of()));
+	}
+
+	private static List<String> with(List<String> history, String... messages) {
+		List<String> extended = new ArrayList<>(history);
+		extended.addAll(List.of(messages));
+		return extended;
 	}
 
 	private static ChatService.ChatResult send(ChatService chat, String request) {

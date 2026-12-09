@@ -39,13 +39,4 @@ public class LayaDecisionClient {
                 .retrieve()
                 .body(ModelDecision.class);
     }
-
-    public ModelDecision decideMemory(String message) {
-
-        return restClient.post()
-                .uri("/decide-memory")
-                .body(Map.of("message", message))
-                .retrieve()
-                .body(ModelDecision.class);
-    }
 }

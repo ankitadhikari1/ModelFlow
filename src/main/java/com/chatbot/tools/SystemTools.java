@@ -106,13 +106,18 @@ public class SystemTools {
 				return "ERROR: give a command to run.";
 			}
 			Path cwd = guard.check(ToolText.isBlank(workingFolder) ? "~" : workingFolder);
+			if (!Files.isDirectory(cwd)) {
+				return "ERROR: not a working directory: " + cwd;
+			}
 			if (!confirmer.confirm("Run command in " + cwd + ":  " + command.trim())) {
 				return "Cancelled by the user. The command was not run.";
 			}
 			ToolText.announce("Ran", "`" + command.trim() + "` in " + cwd);
-			List<String> shell = platform() == Platform.WINDOWS
-					? List.of("cmd", "/c", command.trim())
-					: List.of("/bin/zsh", "-lc", command.trim());
+			List<String> shell = switch (platform()) {
+				case MAC -> List.of("/bin/zsh", "-lc", command.trim());
+				case WINDOWS -> List.of("cmd", "/c", command.trim());
+				case OTHER -> List.of("/bin/sh", "-lc", command.trim());
+			};
 			Exec result = run(shell, cwd, COMMAND_TIMEOUT);
 			if (result.timedOut()) {
 				return "The command timed out after 60 seconds. Output so far:\n" + result.output();

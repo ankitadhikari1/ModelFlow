@@ -38,14 +38,22 @@ public class ActionConfirmer {
 	}
 
 	private synchronized boolean confirmInTerminal(String action, ChatRun run) {
-		ToolText.beforePrompt();
+		if (run != null && console.hasLineEditor() && approvals.isPresent()) {
+			return approvals.get().request(run, action, console);
+		}
+		if (run == null) {
+			ToolText.beforePrompt();
+		} else {
+			run.approvalStarted();
+		}
 		try {
-			if (run != null && console.hasLineEditor() && approvals.isPresent()) {
-				return approvals.get().request(run, action, console);
-			}
 			return console.readApproval(action);
 		} finally {
-			ToolText.afterPrompt();
+			if (run == null) {
+				ToolText.afterPrompt();
+			} else {
+				run.approvalFinished();
+			}
 		}
 	}
 

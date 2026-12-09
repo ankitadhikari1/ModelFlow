@@ -28,6 +28,7 @@ OLLAMA_BIN="$(command -v ollama || true)"
 STARTED_OLLAMA_PID=""
 STARTED_LAYA_PID=""
 CHILD_PID=""
+RUN_DIR=""
 FAILED=0
 
 # ------------------------------------------------------------------
@@ -134,6 +135,10 @@ draw_spinner() { # <name> <label> <elapsed seconds> <frame>
 cleanup() {
   show_cursor
   [ -n "$CHILD_PID" ] && kill "$CHILD_PID" 2>/dev/null
+  if [ -n "$RUN_DIR" ]; then
+    rm -f -- "$RUN_DIR/${JAR##*/}"
+    rmdir -- "$RUN_DIR"
+  fi
 
   if [ "$FAILED" != 1 ] && { [ -n "$STARTED_LAYA_PID" ] || [ -n "$STARTED_OLLAMA_PID" ]; }; then
     echo
@@ -200,9 +205,14 @@ run_task() {
   return $rc
 }
 
-build_app() {
-  cd "$PROJECT" && ./mvnw -q -DskipTests package
-}
+build_app() (
+  cd "$PROJECT" || return 1
+  mkdir -p "$PROJECT/target" || return 1
+  build_dir="$(mktemp -d "$PROJECT/target/launcher-build.XXXXXXXX")" || return 1
+  trap 'rm -rf -- "$build_dir"' EXIT
+  ./mvnw -q -DskipTests "-Dmodelflow.build.directory=$build_dir" package || return 1
+  mv -f -- "$build_dir/${JAR##*/}" "$JAR"
+)
 
 # ------------------------------------------------------------------
 # Start
@@ -318,6 +328,15 @@ else
   step_ok "ModelFlow" "application · up to date"
 fi
 
+# Keep each running JVM on its own archive, even if another launcher rebuilds the main JAR.
+RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/modelflow-run.XXXXXXXX")" || pause_and_exit
+RUN_JAR="$RUN_DIR/${JAR##*/}"
+if ! cp -- "$JAR" "$RUN_JAR" || ! unzip -tq "$RUN_JAR" >/dev/null 2>&1; then
+  step_fail "ModelFlow" "could not prepare the application JAR"
+  hint "Rebuild the application with FORCE_BUILD=1"
+  pause_and_exit
+fi
+
 echo
 printf '  %s✓%s  %sAll systems ready%s\n' "$GREEN" "$RESET" "$BOLD" "$RESET"
 
@@ -331,4 +350,4 @@ else
   echo
 fi
 
-"$JAVA_BIN" --enable-native-access=ALL-UNNAMED -jar "$JAR"
+"$JAVA_BIN" --enable-native-access=ALL-UNNAMED -jar "$RUN_JAR"

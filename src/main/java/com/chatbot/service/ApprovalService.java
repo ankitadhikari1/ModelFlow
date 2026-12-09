@@ -55,6 +55,7 @@ public class ApprovalService {
 		Predicate<Boolean> answer = allowed -> resolve(pending, allowed) == DecisionResult.ACCEPTED;
 		requests.put(approval.id(), pending);
 		revision.incrementAndGet();
+		run.approvalStarted();
 		try {
 			if (console != null) {
 				console.showSharedApproval(approval.id(), action, answer);
@@ -74,6 +75,7 @@ public class ApprovalService {
 			if (console != null) {
 				console.finishSharedApproval(approval.id(), closed ? null : pending.decision.getNow(false));
 			}
+			run.approvalFinished();
 		}
 	}
 

@@ -28,13 +28,17 @@ public class WebSearchTools {
 		this.apiKey = apiKey;
 	}
 
+	boolean isConfigured() {
+		return !ToolText.isBlank(apiKey);
+	}
+
 	@Tool(description = "Search the internet for current or outside information: news, prices, recent events, "
 			+ "or facts you are not sure of. Returns titles, URLs and snippets. Cite the URLs in your answer.")
 	public String webSearch(@ToolParam(description = "Search query, such as 'weather in Pune today'") String query) {
 		if (ToolText.isBlank(query)) {
 			return "ERROR: give a search query.";
 		}
-		if (ToolText.isBlank(apiKey)) {
+		if (!isConfigured()) {
 			return "ERROR: web search is not configured. Set the BRAVE_API_KEY environment variable.";
 		}
 		ToolText.announce("Searched", "web for \"" + query + "\"");

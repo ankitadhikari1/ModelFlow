@@ -59,7 +59,7 @@ final class TerminalSelection {
 					.toAttributedString());
 		}
 		return new TerminalViewport.Frame(rows, frame.cursorRow(), frame.cursorColumn(), frame.continuedRows(),
-				frame.noticeRow());
+				frame.noticeRow(), frame.buttons(), frame.fills());
 	}
 
 	private Cell first() {

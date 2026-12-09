@@ -25,6 +25,19 @@ class ModelRouterTest {
 	Path tempDir;
 
 	@Test
+	void resolvesBoundedAndConstrainedTasksBeforeConsultingClassifier() {
+		var laya = new RecordingLayaClient(null);
+		var router = new ModelRouter(laya, 0.45);
+		assertEquals(ModelType.LOCAL, router.route("What is my name?", List.of(), ModelType.CLOUD_STRONG));
+		assertEquals(ModelType.LOCAL, router.route("Define dependency injection", List.of(), ModelType.CLOUD_STRONG));
+		assertEquals(ModelType.CLOUD_FAST, router.route("Summarize this report: " + "observation ".repeat(90)));
+		assertEquals(ModelType.CLOUD_STRONG, router.route("Design a distributed rate limiter"));
+		assertEquals(0, laya.calls.get());
+		router.route("how do hummingbirds fly?", List.of(), ModelType.CLOUD_STRONG);
+		assertEquals(1, laya.calls.get());
+	}
+
+	@Test
 	void fastPathsTrivialGreetingsToLocalWithoutCallingLaya() {
 		RecordingLayaClient laya = new RecordingLayaClient(
 				new ModelDecision("CLOUD", Map.of("LOCAL", 0.1, "CLOUD", 0.9), 0.9, "laya"));
@@ -32,6 +45,7 @@ class ModelRouterTest {
 
 		assertEquals(ModelType.LOCAL, router.route("hi"));
 		assertEquals(ModelType.LOCAL, router.route("Thanks!"));
+		assertEquals(ModelType.LOCAL, router.route("What time is it right now?"));
 		assertEquals(ModelType.LOCAL, router.route("ok."));
 		assertEquals(0, laya.calls.get());
 	}
@@ -156,6 +170,17 @@ class ModelRouterTest {
 		assertEquals(2, lines.size());
 		assertTrue(lines.get(0).contains("\"route\":\"LOCAL\"") && lines.get(0).contains("\"source\":\"pre-rule\""));
 		assertTrue(lines.get(1).contains("\"route\":\"CLOUD_FAST\"") && lines.get(1).contains("\"source\":\"laya\""));
+	}
+
+	@Test
+	void rejectsInvalidClassifierScoresWithoutCachingThem() {
+		for (double invalid : new double[]{Double.NaN, Double.POSITIVE_INFINITY, -0.1, 1.1}) {
+			var laya = new RecordingLayaClient(new ModelDecision("CLOUD", Map.of("CLOUD", invalid), 0.7, "laya"));
+			var router = new ModelRouter(laya, 0.45);
+			assertEquals(ModelType.CLOUD_STRONG, router.route("tell me a joke", List.of(), ModelType.CLOUD_STRONG));
+			assertEquals(ModelType.LOCAL, router.route("tell me a joke"));
+			assertEquals(2, laya.calls.get());
+		}
 	}
 
 	@Test

@@ -1,6 +1,7 @@
 package com.chatbot.cli;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -39,6 +40,7 @@ import com.chatbot.tools.DateTimeTools;
 import com.chatbot.tools.FileTools;
 import com.chatbot.tools.PathGuard;
 import com.chatbot.tools.SystemTools;
+import com.chatbot.tools.ToolCatalog;
 import com.chatbot.tools.WebSearchTools;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -72,7 +74,8 @@ class InteractiveChatTest {
 		TestConsole console = new TestConsole();
 		Sinks.One<ChatResponse> tail = Sinks.one();
 		ChatService chat = chat(console, prompt -> prompt.getUserMessage().getText().equals("From browser")
-				? answer("Browser partial\n").concatWith(tail.asMono()) : answer("Terminal reply"));
+				? answer("Browser partial\n").concatWith(tail.asMono())
+				: answer(prompt.getUserMessage().getText().equals("Fresh prompt") ? "Fresh reply" : "Old terminal reply"));
 		try (TerminalRun ignored = run(chat, console)) {
 			assertTrue(console.ready.await(5, TimeUnit.SECONDS));
 			UUID original = chat.createWorkspaceSession();
@@ -91,13 +94,39 @@ class InteractiveChatTest {
 			console.awaitNotice("Queued 1 request.");
 			UUID next = chat.createWorkspaceSession();
 			assertEquals(next, chat.activeSessionId());
+			assertEquals(2, console.resets.get());
+			assertTrue(chat.sessionTurns(next).isEmpty());
 			tail.tryEmitEmpty();
 
-			console.awaitOutput("Terminal reply");
-			console.awaitOutput("Terminal reply");
+			console.send("Fresh prompt");
+			assertFalse(console.awaitOutput("Fresh reply").contains("Old terminal reply"));
 			assertEquals(List.of("From browser", "From terminal", "Queued in original"),
 					chat.sessionTurns(original).stream().map(SessionHistory.Turn::user).toList());
+			assertEquals(List.of("Fresh prompt"), chat.sessionTurns(next).stream().map(SessionHistory.Turn::user).toList());
+		} finally {
+			tail.tryEmitEmpty();
+		}
+	}
+
+	@Test
+	void replacingTheTerminalTranscriptDuringAStreamKeepsTheOldReplyInItsSavedChat() throws Exception {
+		TestConsole console = new TestConsole();
+		Sinks.One<ChatResponse> tail = Sinks.one();
+		ChatService chat = chat(console, prompt -> prompt.getUserMessage().getText().equals("Old prompt")
+				? answer("Old partial\n").concatWith(tail.asMono()) : answer("New reply"));
+		try (TerminalRun ignored = run(chat, console)) {
+			UUID old = chat.activeSessionId();
+			console.send("Old prompt");
+			console.awaitOutput("Old partial");
+
+			UUID next = chat.createWorkspaceSession();
+			assertEquals(1, console.resets.get());
 			assertTrue(chat.sessionTurns(next).isEmpty());
+			tail.tryEmitValue(new ChatResponse(List.of(new Generation(new AssistantMessage("Old tail")))));
+			console.send("New prompt");
+			assertFalse(console.awaitOutput("New reply").contains("Old tail"));
+			assertEquals("Old partial\nOld tail", chat.sessionTurns(old).getFirst().assistant());
+			assertTrue(chat.listSessions().stream().anyMatch(session -> session.id().equals(old)));
 		} finally {
 			tail.tryEmitEmpty();
 		}
@@ -159,6 +188,56 @@ class InteractiveChatTest {
 	}
 
 	@Test
+	void displaysToolArgumentsAndResultsAroundApprovalBeforeShowingCompletion() throws Exception {
+		Path file = Files.writeString(directory.resolve("note.txt"), "original");
+		String arguments = new ObjectMapper().writeValueAsString(Map.of("path", file.toString(), "content", "updated"));
+		TestConsole console = new TestConsole();
+		ChatService chat = chat(console, prompt -> prompt.getInstructions().getLast() instanceof ToolResponseMessage
+				? answer("Updated the note.")
+				: answer("I’ll update the note.").concatWith(toolCall("replace", "replaceFile", arguments)));
+		try (TerminalRun ignored = run(chat, console)) {
+			console.send("Update the note");
+			String beforeApproval = console.awaitOutput("Waiting for approval");
+			assertTrue(beforeApproval.contains("Tool call · replaceFile"), beforeApproval);
+			assertTrue(beforeApproval.contains(arguments), beforeApproval);
+			assertTrue(beforeApproval.contains("I’ll update the note.\n"), beforeApproval);
+			assertFalse(beforeApproval.contains("Completed"), beforeApproval);
+			console.awaitNotice("Approval needed");
+			var pending = chat.sessionRuns(chat.activeSessionId()).getFirst();
+			assertEquals("WAITING_FOR_APPROVAL", pending.status().name());
+			assertEquals("REQUESTED", pending.tools().getFirst().status().name());
+
+			console.send("approve");
+			String afterApproval = console.awaitOutput("✓ Completed");
+			assertTrue(afterApproval.contains("Tool result · replaceFile"), afterApproval);
+			assertTrue(afterApproval.contains("Updated the note."), afterApproval);
+			assertEquals("updated", Files.readString(file));
+			assertEquals("COMPLETED", chat.runStatus(pending.id()).status().name());
+		}
+	}
+
+	@Test
+	void aSilentModelRoundAfterAToolFailsAndReleasesTheNextRequest() throws Exception {
+		TestConsole console = new TestConsole();
+		ChatService chat = chat(console, prompt -> {
+			if (prompt.getUserMessage().getText().equals("Next request")) return answer("Next reply");
+			if (prompt.getInstructions().getLast() instanceof ToolResponseMessage) return Flux.never();
+			return toolCall("search", "search_available_tools", "{\"query\":\"date\"}");
+		}, Duration.ofMillis(500));
+		try (TerminalRun ignored = run(chat, console)) {
+			console.send("Find a date tool");
+			String failed = console.awaitOutput("The model timed out");
+			assertTrue(failed.contains("Tool call · search_available_tools"), failed);
+			assertTrue(failed.contains("Tool result · search_available_tools"), failed);
+			assertFalse(failed.contains("✓ Completed"), failed);
+			assertEquals("FAILED", chat.sessionRuns(chat.activeSessionId()).getFirst().status().name());
+
+			console.send("Next request");
+			assertTrue(console.awaitOutput("✓ Completed").contains("Next reply"));
+		}
+	}
+
+	@Test
 	void steeringDuringApprovalCancelsTheActionAndUsesOnlyTheNewInstruction() throws Exception {
 		Path file = Files.writeString(directory.resolve("note.txt"), "keep this");
 		String arguments = new ObjectMapper().writeValueAsString(Map.of("path", file.toString()));
@@ -166,14 +245,15 @@ class InteractiveChatTest {
 		BlockingQueue<String> requests = new LinkedBlockingQueue<>();
 		ChatService chat = chat(console, prompt -> {
 			String message = prompt.getUserMessage().getText();
-			if (prompt.getInstructions().stream().anyMatch(ToolResponseMessage.class::isInstance)) {
+			if (prompt.getInstructions().getLast() instanceof ToolResponseMessage result) {
+				if (result.getResponses().getFirst().name().equals("load_tools")) {
+					return toolCall("delete", "deleteFile", arguments);
+				}
 				return answer("Approval finished");
 			}
 			requests.add(message);
 			if (message.equals("Delete the note")) {
-				AssistantMessage toolCall = AssistantMessage.builder().toolCalls(List.of(
-						new AssistantMessage.ToolCall("delete", "function", "deleteFile", arguments))).build();
-				return Flux.just(new ChatResponse(List.of(new Generation(toolCall))));
+				return toolCall("load", "load_tools", "{\"toolNames\":[\"deleteFile\"]}");
 			}
 			return answer("Finished");
 		});
@@ -194,7 +274,18 @@ class InteractiveChatTest {
 		}
 	}
 
+	private static Flux<ChatResponse> toolCall(String id, String name, String arguments) {
+		var action = AssistantMessage.builder()
+				.toolCalls(List.of(new AssistantMessage.ToolCall(id, "function", name, arguments))).build();
+		return Flux.just(new ChatResponse(List.of(new Generation(action))));
+	}
+
 	private ChatService chat(TestConsole console, Function<Prompt, Flux<ChatResponse>> replies) throws Exception {
+		return chat(console, replies, Duration.ofMinutes(2));
+	}
+
+	private ChatService chat(TestConsole console, Function<Prompt, Flux<ChatResponse>> replies, Duration timeout)
+			throws Exception {
 		ChatClient local = ChatClient.create(new ChatModel() {
 			@Override
 			public ToolCallingChatOptions getOptions() {
@@ -214,10 +305,11 @@ class InteractiveChatTest {
 		PathGuard guard = new PathGuard(directory.toString());
 		Path trash = Files.createDirectory(directory.resolve("trash"));
 		ActionConfirmer confirmer = new ActionConfirmer(console);
-		MemoryService memory = new MemoryService(null, null, directory.resolve("memory.md").toString(), 0.5, false);
+		MemoryService memory = new MemoryService(directory.resolve("memory.md").toString(), false);
 		SessionHistory archive = new SessionHistory(directory.resolve("sessions").toString());
-		ChatService chat = new ChatService(local, null, null, null, memory, archive, new DateTimeTools(),
-				new FileTools(guard, confirmer, trash.toString()), new SystemTools(guard, confirmer), new WebSearchTools(""));
+		ChatService chat = new ChatService(local, null, null, null, memory, archive, new ToolCatalog(new DateTimeTools(),
+				new FileTools(guard, confirmer, trash.toString()), new SystemTools(guard, confirmer), new WebSearchTools(""),
+				List.of()), timeout);
 		chat.setForcedModel(ModelType.LOCAL);
 		return chat;
 	}
@@ -250,6 +342,7 @@ class InteractiveChatTest {
 		private final BlockingQueue<String> notices = new LinkedBlockingQueue<>();
 		private final BlockingQueue<String> output = new LinkedBlockingQueue<>();
 		private final CountDownLatch ready = new CountDownLatch(1);
+		private final AtomicInteger resets = new AtomicInteger();
 
 		TestConsole() {
 			super(InputStream.nullInputStream());
@@ -265,11 +358,12 @@ class InteractiveChatTest {
 			}
 		}
 
-		void awaitOutput(String text) throws InterruptedException {
+		String awaitOutput(String text) throws InterruptedException {
 			StringBuilder buffer = new StringBuilder();
 			while (buffer.indexOf(text) < 0) {
 				buffer.append(next(output));
 			}
+			return buffer.toString();
 		}
 
 		@Override
@@ -291,6 +385,12 @@ class InteractiveChatTest {
 		boolean printAbove(String text) {
 			notices.add(text);
 			return true;
+		}
+
+		@Override
+		synchronized void resetTranscript() {
+			output.clear();
+			resets.incrementAndGet();
 		}
 
 		@Override

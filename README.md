@@ -35,15 +35,15 @@ flowchart TD
 | --- | --- | --- |
 | **Main App** | [DecisionDrivenChatbotApplication.java](src/main/java/com/chatbot/DecisionDrivenChatbotApplication.java) | Spring Boot console entry point (`web-application-type: none`). |
 | **Terminal** | [TerminalChat.java](src/main/java/com/chatbot/cli/TerminalChat.java), [CommandLineEditor.java](src/main/java/com/chatbot/cli/CommandLineEditor.java) | Streams formatted replies and provides a JLine command picker, history, and approval prompts. |
-| **Chat Orchestrator** | [ChatService.java](src/main/java/com/chatbot/service/ChatService.java), [PromptHistory.java](src/main/java/com/chatbot/service/PromptHistory.java) | Builds model-specific context, streams replies, handles fallback, and queues memory updates. |
+| **Chat Orchestrator** | [ChatService.java](src/main/java/com/chatbot/service/ChatService.java) | Builds shared session context, streams replies, handles fallback, and records eligible memory updates. |
 | **Team Execution** | [TaskOrchestrator.java](src/main/java/com/chatbot/service/TaskOrchestrator.java) | Plans parallel subtasks, runs read-only workers, and returns their findings to the lead. |
 | **Session Archive** | [SessionHistory.java](src/main/java/com/chatbot/service/SessionHistory.java), [RequestUsage.java](src/main/java/com/chatbot/service/RequestUsage.java) | Saves completed turns, supports session resume and concurrent windows, and tracks provider-reported token usage. |
-| **Model Clients** | [AIConfiguration.java](src/main/java/com/chatbot/config/AIConfiguration.java) | Configures `localChatClient`, `memoryChatClient` (thinking disabled), `cloudFastChatClient`, and `cloudStrongChatClient`. |
+| **Model Clients** | [AIConfiguration.java](src/main/java/com/chatbot/config/AIConfiguration.java) | Configures `localChatClient`, `cloudFastChatClient`, and `cloudStrongChatClient`. |
 | **Routing Engine** | [ModelRouter.java](src/main/java/com/chatbot/router/ModelRouter.java) | Layered 3-tier router (`LOCAL`, `CLOUD_FAST`, `CLOUD_STRONG`) with circuit breaker and JSONL telemetry. |
 | **Router Config** | [RouterProperties.java](src/main/java/com/chatbot/router/RouterProperties.java) | `@ConfigurationProperties(prefix = "laya.router")` for rules, thresholds, circuit breaker, and telemetry path. |
-| **Laya Client** | [LayaDecisionClient.java](src/main/java/com/chatbot/router/LayaDecisionClient.java) | REST client calling `/decide` and `/decide-memory` on the Python Laya service. |
+| **Laya Client** | [LayaDecisionClient.java](src/main/java/com/chatbot/router/LayaDecisionClient.java) | REST client calling `/decide` on the Python Laya service. |
 | **Laya Service** | [app.py](laya-service/app.py) | FastAPI service running `laya.Agent(device="cpu")` with background keep-warm thread. |
-| **Memory Service** | [MemoryService.java](src/main/java/com/chatbot/service/MemoryService.java) | Background memory distillation into `memory/memory.md`. |
+| **Memory Service** | [MemoryService.java](src/main/java/com/chatbot/service/MemoryService.java) | Verbatim standing preferences and explicit notes into `memory/memory.md`. |
 | **Warm-up** | [ModelWarmUp.java](src/main/java/com/chatbot/service/ModelWarmUp.java) | Async startup warm-up for Laya and Ollama on `ApplicationStartedEvent`. |
 
 ---
@@ -61,13 +61,13 @@ flowchart TD
 3. **Deterministic Pre-Router** (`preRoute`):
    - **Fast-path `LOCAL`**: trivial greetings and acknowledgements (`hi`, `hello`, `thanks`, `ok`, `good morning`, etc.).
    - **Fast-path `CLOUD_STRONG`**:
-     - Long inputs (`>= 500` chars or `>= 8` lines).
+     - Engineering requests that combine a design or implementation verb with a constraint such as concurrency or throughput. Long unmatched inputs (at least 500 characters or eight lines) also use this tier.
      - Code fences (` ``` `) or stack-trace markers (`Exception`, `Traceback`, `Caused by:`, `at ...(`).
      - Complex intent keywords (`architect`, `refactor`, `debug`, `root cause`, `stack trace`, `trade-off`, `system design`, `security audit`, `multi-file`, `investigate`, `diagnose`).
-   - **Fast-path `CLOUD_FAST`** matches web research, live lookups, common scripting requests, and multi-file search.
-   - If neither intent rule matched, a combined conversation and request length of at least 12,000 characters selects `CLOUD_STRONG`. This routing heuristic is separate from the history budget applied when building provider prompts.
+   - **Fast-path `CLOUD_FAST`** also handles bounded text transformations with supplied input. The local tier handles simple definitions, clock questions, and supported personal-memory lookups. The fast cloud tier matches web research, live lookups, common scripting requests, and multi-file search.
+   - If neither intent rule matched, a combined shared conversation and request length of at least 12,000 characters selects `CLOUD_STRONG`.
 4. **Follow-up Stickiness (Hysteresis)** (`isStickyCloudFollowUp`):
-   - If the previous turn used `CLOUD_FAST` or `CLOUD_STRONG` and the new message is short (`<= 100` chars) with referential cues (`it`, `that`, `why`, `how`, `fix`, `still`, `another`, etc.), the router keeps the exact previous cloud tier when no earlier routing rule applies.
+   - If the previous turn used `CLOUD_FAST` or `CLOUD_STRONG` and the new message is short (`<= 100` chars) with referential cues such as `it`, `that`, or a standalone `continue`, the router keeps the exact previous cloud tier when no earlier routing rule applies.
 5. **Context-Aware Multi-Question Laya Classification** ([app.py](laya-service/app.py)):
    - Java forwards the latest request and up to four prior messages, each truncated to 300 characters, to `POST /decide`.
    - Laya evaluates two `choice` questions in one forward pass:
@@ -89,23 +89,40 @@ flowchart TD
 ### 2. Persistent Long-Term Memory
 Implemented in [MemoryService.java](src/main/java/com/chatbot/service/MemoryService.java):
 - Stored in `memory/memory.md` and included in Ollama's chat system prompt.
-- After each turn, `memoryChatClient` checks for a lasting user fact or preference and produces a compact note when it finds one. Temporary requests such as “keep this answer short” belong to the conversation.
-- Explicit requests such as “remember that I prefer tabs” save the extracted note directly. Automatic saves also require Laya to approve the original message at the configured cutoff.
-- An extraction that yields no usable note skips the write. Existing notes are checked for duplicates before appending.
+- A single short statement such as “My time zone is Asia/Kolkata” or “I usually use Python” can be saved automatically. For other facts, use “Remember that …”.
+- Memory saves preserve the wording of accepted statements, skip recognized temporary or sensitive material, and ignore duplicates differing only in case, spacing, or final punctuation. New statements about a name, preferred name, time zone, or preferred language replace earlier statements in the same format. Saving consumes zero model tokens.
+- Local prompts read the Markdown file directly, so manual corrections take effect on the next local turn. Private turns skip saving.
 
 ### 3. Tools & Safety Guards
-The local and cloud lead models can call the same Spring AI tools. Team workers receive the read-only file, date, and web search tools.
+
+Local and cloud models start each turn with common file tools and `search_available_tools`, `get_tool_details`, and `load_tools`. For standalone current-time questions, the router selects the local model and the initial tool list contains the clock and discovery tools. An exact tool name or ID in a catalog search loads the match when capacity permits. Optional tools loaded during a turn become available in the next model round. An early call to a known native tool can also make it available in the next round. Search returns up to four matches, and each attempt can load up to 16 optional tools and run up to 24 tool rounds or 48 tool calls. Team workers use the same discovery flow within their read-only file, date, and web search permissions.
 
 | Tools | Operations |
 | --- | --- |
-| [DateTimeTools](src/main/java/com/chatbot/tools/DateTimeTools.java) | `getCurrentDateTime`, `calculateDate` |
-| [FileTools](src/main/java/com/chatbot/tools/FileTools.java) | `findFiles`, `listFolder`, `readTextFile`, `createFile`, `editFile`, `deleteFile` |
+| [DateTimeTools](src/main/java/com/chatbot/tools/DateTimeTools.java) | `getCurrentDateTime`, `calculateDate`, `daysBetween`, `convertTimeZone` |
+| [FileTools](src/main/java/com/chatbot/tools/FileTools.java) | `findFiles`, `searchCode`, `listFolder`, `readTextFile`, `readFileLines`, `createFile`, `editFile`, `appendToFile`, `replaceFile`, `deleteFile` |
 | [SystemTools](src/main/java/com/chatbot/tools/SystemTools.java) | `getSystemInfo`, `openPath`, `runApplication`, `runCommand` |
 | [WebSearchTools](src/main/java/com/chatbot/tools/WebSearchTools.java) | `webSearch` through Brave Search |
 
-File tools check configured roots and protected directories. Creating a file over an existing file, deleting a file, and running a shell command each require interactive approval. An unavailable Trash directory blocks deletion. A blank Trash setting enables a separate permanent-deletion prompt.
+File tools check configured roots and protected directories. `editFile` replaces a unique snippet and preserves the file's line endings. `appendToFile` adds text at the end. Replacing a whole file with `replaceFile`, creating a file over an existing one, deleting a file, and running a shell command each require interactive approval. An unavailable Trash directory blocks deletion. A blank Trash setting enables a separate permanent-deletion prompt.
+
+File-tool changes appear in both chats with the path and line totals. Open **Show details** for the patch with old and new line numbers and green and red backgrounds. In the interactive terminal, click the control or press **Ctrl+X**, then **D**, to toggle the latest visible card. Plain terminal output prints the patch directly. Completed turns keep their patches in the session history.
 
 Approved shell commands run with the launching user's OS permissions, starting in a validated working directory. ModelFlow keeps up to 4,000 characters of command output and attempts to terminate the shell and its detected descendants after 60 seconds.
+
+#### MCP servers
+
+Enable the Spring AI synchronous MCP client and name each server. For a Streamable HTTP server using the legacy MCP handshake, add these settings to `.env` and substitute your server's URL and endpoint.
+
+```properties
+MODELFLOW_MCP_ENABLED=true
+spring.ai.mcp.client.streamable-http.connections.docs.url=http://127.0.0.1:8080
+spring.ai.mcp.client.streamable-http.connections.docs.endpoint=/mcp
+```
+
+Add another named connection for each server. Local STDIO servers can be configured with `spring.ai.mcp.client.stdio.servers-configuration=file:./mcp-servers.json` and Spring AI's standard `mcpServers` JSON format. Use servers you trust. Local STDIO servers run with the application's OS permissions, and approved calls send their arguments to the configured server.
+
+ModelFlow discovers MCP tools under the `MCP` category. A server's tool list is cached for 30 seconds. If a server is unavailable, discovery continues with the other servers and retries the failed listing on a later search. Each MCP invocation opens the existing approval prompt with the connection, tool name, and arguments. [Spring AI MCP Client Boot Starter](https://docs.spring.io/spring-ai/reference/api/mcp/mcp-client-boot-starter-docs.html)
 
 ### 4. Voice Input & Output
 - **[MicrophoneRecorder.java](src/main/java/com/chatbot/voice/MicrophoneRecorder.java)** + **[SpeechToText.java](src/main/java/com/chatbot/voice/SpeechToText.java)**: `/listen` records microphone audio and transcribes via OpenAI (`gpt-transcribe`).
@@ -310,6 +327,9 @@ In an interactive terminal, type `/` at the chat prompt to open the command pick
 | `/listen` | Record audio, send it to OpenAI for transcription, and use the transcript as the chat message. |
 | `/speak` | Toggle OpenAI text-to-speech for replies. Playback uses macOS `afplay`. |
 | `/team <task>` | Split a task across up to four parallel subagents and combine their findings. |
+| `/privacy <message>` | Send a message and exclude that exchange from future session context. |
+| `/privacy` | Exclude the latest completed exchange from future session context. |
+| `/diff` | Show the latest file changes in the current chat. |
 | `/usage all` | Show total token usage across saved sessions, with a breakdown by model. |
 | `/usage` | Show the current session's input, output, and total tokens by model. |
 | `/history` | List locally saved conversations with their IDs and last update times. |
@@ -338,24 +358,26 @@ ModelFlow saves completed user messages and assistant replies in `history/sessio
 The archive survives restarts, and a new conversation leaves previous sessions available through `/history`.
 If two terminal windows update the same session, the second window saves its conversation under a new ID.
 The new session retains the shared context, and `/usage all` counts those shared requests once.
-Model prompts include the most recent eligible complete turns that fit the provider's history budget.
+Local and cloud prompts include the same complete prior exchanges from the current session, including sessions opened with `/resume`. Each provider still applies its own context window.
+
+`/privacy <message>` uses your current routing mode for the immediate reply and skips long-term memory extraction for that exchange. Use `/privacy` after a reply to exclude that exchange from subsequent session context. Both forms keep the exchange visible in the saved transcript and persist the exclusion across restarts. Notes already saved to long-term memory remain available to the local model.
 
 Each completed reply shows provider-reported input, output, and total tokens. `/usage` adds up the current
 session's requests by model, including requests restored with `/resume`. Use `/usage all` to see totals across
 the saved archive. Counts include reported chat tool rounds, team planning and workers, and fallback attempts.
-Partial totals reflect incomplete streams or missing provider counts. Older sessions may have requests without recorded usage. Chat usage excludes background memory, startup warm-up, and voice processing.
+Partial totals reflect incomplete streams or missing provider counts. Older sessions may have requests without recorded usage. Chat usage excludes startup warm-up, and voice processing.
 
 ## Data Handling
 
 | Destination | Data sent by ModelFlow |
 | --- | --- |
-| **Ollama** | The latest local request, recent saved turns within the local history budget, and saved memory for local chat. |
-| **Laya** | The current request and recent history for automatic routing. Memory classification can also receive the original message. Laya defaults to localhost. |
-| **OpenAI chat** | The latest request when selected by `/fast`, `/cloud`, or `/auto`, plus eligible prior cloud turns within the history budget. Cloud tool calls can send their results to the model. |
+| **Ollama** | The latest local request, prior exchanges eligible for session context, and saved memory for local chat. |
+| **Laya** | The current request and a recent excerpt of the shared session context for automatic routing. Laya defaults to localhost. |
+| **OpenAI chat** | The latest request when selected by `/fast`, `/cloud`, or `/auto`, plus the same eligible prior exchanges that Ollama receives. Cloud tool calls can send their results to the model. |
 | **OpenAI voice** | Recording audio from `/listen` and reply text when read-aloud is enabled, including replies generated by Ollama. |
 | **Brave Search** | The search query when the web search tool runs. |
 
-Automatic OpenAI chat context excludes saved memory, local turns, and archived turns from before cloud eligibility was recorded. Cloud `/team` planning follows the same history rule. If a local team request escalates to the cloud, the latest request and eligible cloud turns are used and the local findings stay local.
+Shared session context includes eligible Ollama and OpenAI turns from older archives. Saved long-term memory stays local. `/team` planning uses the shared context. If a local team request escalates to the cloud, local findings stay local.
 
 Conversation transcripts live in `history/sessions/`, long-term notes in `memory/memory.md`, and routing telemetry in `logs/routing.jsonl` by default. `/new` starts a fresh conversation and leaves saved sessions and long-term memory on disk.
 
@@ -375,7 +397,6 @@ These properties are defined in [application.yml](src/main/resources/application
 - `laya.base-url`: Laya service URL (`http://localhost:8001`).
 - `laya.cloud-probability-threshold`: `CLOUD_FAST` cutoff (`0.41`).
 - `laya.cloud-strong-probability-threshold`: `CLOUD_STRONG` cutoff (`0.56`).
-- `laya.memory-save-threshold`: Laya `P(SAVE)` cutoff (`0.5`).
 - `laya.router.*`: pre-router thresholds (`cloud-min-char-length`, `cloud-min-line-count`, `history-cloud-char-budget`), `sticky-followup-max-chars`, circuit breaker (`cloud-circuit-failure-threshold`, `cloud-circuit-cooldown-seconds`), and `telemetry-file` (`logs/routing.jsonl`).
 
 ---

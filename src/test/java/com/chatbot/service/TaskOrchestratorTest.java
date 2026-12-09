@@ -32,6 +32,7 @@ import com.chatbot.router.ModelType;
 import com.chatbot.tools.DateTimeTools;
 import com.chatbot.tools.FileTools;
 import com.chatbot.tools.SystemTools;
+import com.chatbot.tools.ToolCatalog;
 import com.chatbot.tools.WebSearchTools;
 
 import reactor.core.publisher.Flux;
@@ -129,9 +130,9 @@ class TaskOrchestratorTest {
 				return stream.apply(prompt);
 			}
 		});
-		MemoryService memory = new MemoryService(null, null, directory.resolve("memory.md").toString(), 0.5, false);
-		ChatService chat = new ChatService(client, null, null, null, memory, archive, new DateTimeTools(),
-				new FileTools(null, null, ""), new SystemTools(null, null), new WebSearchTools(""));
+		MemoryService memory = new MemoryService(directory.resolve("memory.md").toString(), false);
+		ChatService chat = new ChatService(client, null, null, null, memory, archive, new ToolCatalog(new DateTimeTools(),
+				new FileTools(null, null, ""), new SystemTools(null, null), new WebSearchTools(""), List.of()));
 		chat.setForcedModel(ModelType.LOCAL);
 		return chat;
 	}

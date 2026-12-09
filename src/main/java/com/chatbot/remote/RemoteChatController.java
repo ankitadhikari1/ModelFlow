@@ -3,8 +3,10 @@ package com.chatbot.remote;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
@@ -21,12 +23,14 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.chatbot.cli.SlashCommand;
+import com.chatbot.router.ModelType;
 import com.chatbot.service.ApprovalService;
 import com.chatbot.service.ApprovalService.Approval;
 import com.chatbot.service.ChatRun;
 import com.chatbot.service.ChatService;
 import com.chatbot.service.SessionHistory;
-import com.chatbot.router.ModelType;
+import com.chatbot.service.UsageSummary;
 
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
@@ -38,11 +42,20 @@ public class RemoteChatController {
 
 	private final ChatService chat;
 	private final ApprovalService approvals;
+	private final Map<ModelType, String> models;
+	private final boolean localThinking;
 	private final Sinks.One<Boolean> workspaceShutdown = Sinks.one();
 
-	public RemoteChatController(ChatService chat, ApprovalService approvals) {
+	public RemoteChatController(ChatService chat, ApprovalService approvals,
+			@Value("${spring.ai.ollama.chat.options.model}") String localModel,
+			@Value("${agent.cloud.fast-model:gpt-4.1-mini}") String fastModel,
+			@Value("${spring.ai.openai.chat.options.model}") String strongModel,
+			@Value("${agent.local.thinking:false}") boolean localThinking) {
 		this.chat = chat;
 		this.approvals = approvals;
+		this.models = Map.of(ModelType.LOCAL, localModel, ModelType.CLOUD_FAST, fastModel,
+				ModelType.CLOUD_STRONG, strongModel);
+		this.localThinking = localThinking;
 	}
 
 	@GetMapping("/workspace")
@@ -50,7 +63,109 @@ public class RemoteChatController {
 			@RequestParam(defaultValue = "-1") int knownTurns) {
 		ChatService.Workspace snapshot = chat.workspace(knownSession, knownTurns);
 		return new Workspace(snapshot.id(), snapshot.turns(), snapshot.runs().stream().map(this::withApprovalStatus).toList(),
-				snapshot.model(), approvals.pending());
+				snapshot.model(), approvals.pending(), models, localThinking);
+	}
+
+	@PutMapping("/workspace/model")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public void selectModel(@RequestBody RoutingSelection selection) {
+		chat.setForcedModel(selection.model());
+	}
+
+	@GetMapping("/usage")
+	public UsageSummary usage(@RequestParam(required = false) UUID session) throws IOException {
+		if (session == null) {
+			return chat.overallUsage();
+		}
+		try {
+			return chat.sessionUsage(session);
+		} catch (IllegalArgumentException exception) {
+			throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Session not found");
+		}
+	}
+
+	@GetMapping("/workspace/commands")
+	public List<SlashCommand> commands() {
+		return SlashCommand.ALL;
+	}
+
+	@PostMapping("/workspace/commands")
+	public CommandResult command(@RequestBody CommandRequest request) throws IOException {
+		String text = validatedMessage(request.command());
+		SlashCommand.Invocation command = SlashCommand.parse(text);
+		if (!command.known()) {
+			return CommandResult.error("Unknown command " + command.enteredName() + ". Type /help to see available commands.");
+		}
+		String error = command.argumentError();
+		if (error != null) {
+			return CommandResult.error(error);
+		}
+		return switch (command.name()) {
+			case "/local", "/fast", "/cloud", "/auto" -> {
+				chat.setForcedModel(command.routingOverride());
+				yield new CommandResult(CommandAction.MESSAGE, command.routingMessage(), null, null);
+			}
+			case "/new", "/clear" -> CommandResult.session(chat.createWorkspaceSession());
+			case "/resume" -> resume(command.argument());
+			case "/history" -> new CommandResult(CommandAction.HISTORY, null, null, chat.listSessions());
+			case "/team" -> startTeam(request.sessionId(), command.argument(), request.localThinking());
+			case "/privacy" -> privacy(request.sessionId(), command.argument(), request.localThinking());
+			case "/diff" -> new CommandResult(CommandAction.DIFF);
+			case "/usage" -> {
+				if (command.argument().isEmpty()) {
+					yield new CommandResult(CommandAction.USAGE);
+				}
+				yield command.argument().equalsIgnoreCase("all") ? new CommandResult(CommandAction.USAGE_ALL)
+						: CommandResult.error("Use /usage or /usage all.");
+			}
+			case "/help" -> new CommandResult(CommandAction.HELP);
+			case "/listen" -> new CommandResult(CommandAction.LISTEN);
+			case "/speak" -> new CommandResult(CommandAction.SPEAK);
+			case "/exit", "/quit" -> new CommandResult(CommandAction.EXIT);
+			default -> throw new IllegalStateException("Missing action for " + command.name());
+		};
+	}
+
+	private CommandResult privacy(UUID sessionId, String argument, Boolean thinking) throws IOException {
+		if (sessionId == null) {
+			return CommandResult.error("Open a chat before using /privacy.");
+		}
+		try {
+			if (argument.isBlank()) {
+				chat.excludeLatestTurn(sessionId);
+				return new CommandResult(CommandAction.MESSAGE, "Latest exchange excluded from future session context.", null, null);
+			}
+			chat.submitPrivateMessage(sessionId, argument, thinking);
+			return new CommandResult(CommandAction.RUN);
+		} catch (IllegalArgumentException | IllegalStateException exception) {
+			return CommandResult.error(exception.getMessage());
+		}
+	}
+
+	private CommandResult resume(String argument) throws IOException {
+		if (argument.isBlank()) {
+			return CommandResult.error("Use /resume <session ID>.");
+		}
+		try {
+			return CommandResult.session(chat.resumeWorkspaceSession(argument));
+		} catch (IllegalArgumentException failure) {
+			return CommandResult.error(failure.getMessage());
+		}
+	}
+
+	private CommandResult startTeam(UUID sessionId, String task, Boolean thinking) throws IOException {
+		if (task.isBlank()) {
+			return CommandResult.error("Use /team <task>.");
+		}
+		if (sessionId == null) {
+			return CommandResult.error("Open a chat before using /team.");
+		}
+		try {
+			chat.submitMessage(sessionId, task, thinking, true);
+			return new CommandResult(CommandAction.RUN);
+		} catch (IllegalArgumentException failure) {
+			return CommandResult.error("That chat is no longer available. Open a chat and try again.");
+		}
 	}
 
 	@GetMapping(value = "/workspace/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -108,9 +223,9 @@ public class RemoteChatController {
 	@PostMapping("/sessions/{id}/messages")
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	public RunReference message(@PathVariable UUID id, @RequestBody Message message) throws IOException {
-		String text = validatedMessage(message);
+		String text = validatedMessage(message.message());
 		try {
-			return new RunReference(chat.submitMessage(id, text));
+			return new RunReference(chat.submitMessage(id, text, message.localThinking()));
 		} catch (IllegalArgumentException exception) {
 			throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Session not found");
 		}
@@ -132,12 +247,11 @@ public class RemoteChatController {
 	@PostMapping("/sessions/with-message")
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	public RunReference createWithMessage(@RequestBody Message message) throws IOException {
-		String text = validatedMessage(message);
+		String text = validatedMessage(message.message());
 		return new RunReference(chat.submitMessage(chat.createSession(), text));
 	}
 
-	private String validatedMessage(Message message) {
-		String text = message.message();
+	private String validatedMessage(String text) {
 		if (text == null || text.isBlank() || text.length() > 64_000) {
 			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Send a message of 1 to 64000 characters");
 		}
@@ -192,7 +306,7 @@ public class RemoteChatController {
 	}
 
 	public record Workspace(UUID id, List<SessionHistory.Turn> turns, List<ChatRun.Snapshot> runs,
-			ModelType model, List<Approval> approvals) {
+			ModelType model, List<Approval> approvals, Map<ModelType, String> models, boolean localThinking) {
 	}
 
 	private record WorkspaceRevision(long chat, long approvals) {
@@ -201,7 +315,32 @@ public class RemoteChatController {
 	public record LatestSession(UUID id, String title) {
 	}
 
-	public record Message(String message) {
+	public record Message(String message, Boolean localThinking) {
+	}
+
+	public record CommandRequest(String command, UUID sessionId, Boolean localThinking) {
+	}
+
+	public record RoutingSelection(ModelType model) {
+	}
+
+	public enum CommandAction {
+		MESSAGE, ERROR, SESSION, HISTORY, RUN, DIFF, USAGE, USAGE_ALL, HELP, LISTEN, SPEAK, EXIT
+	}
+
+	public record CommandResult(CommandAction action, String message, UUID sessionId, List<SessionHistory.Summary> sessions) {
+
+		CommandResult(CommandAction action) {
+			this(action, null, null, null);
+		}
+
+		static CommandResult error(String message) {
+			return new CommandResult(CommandAction.ERROR, message, null, null);
+		}
+
+		static CommandResult session(UUID id) {
+			return new CommandResult(CommandAction.SESSION, null, id, null);
+		}
 	}
 
 	public record RunReference(UUID id, String receipt) {

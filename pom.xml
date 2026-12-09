@@ -28,6 +28,7 @@
 	</scm>
 	<properties>
 		<java.version>21</java.version>
+		<modelflow.build.directory>${project.basedir}/target</modelflow.build.directory>
 		<spring-ai.version>2.1.0</spring-ai.version>
 		<jline.version>3.30.17</jline.version>
 	</properties>
@@ -69,6 +70,15 @@
 				</exclusion>
 			</exclusions>
 		</dependency>
+		<dependency>
+			<groupId>org.springframework.ai</groupId>
+			<artifactId>spring-ai-starter-mcp-client</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>io.github.java-diff-utils</groupId>
+			<artifactId>java-diff-utils</artifactId>
+			<version>4.17</version>
+		</dependency>
 
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
@@ -106,6 +116,7 @@
 	</dependencyManagement>
 
 	<build>
+		<directory>${modelflow.build.directory}</directory>
 		<plugins>
 			<plugin>
 				<groupId>org.springframework.boot</groupId>

@@ -88,6 +88,17 @@ public class ConsoleInput {
 		return true;
 	}
 
+	synchronized void resetTranscript() {
+		if (editor != null) {
+			editor.resetTranscript();
+		}
+	}
+
+	boolean showDiff(TerminalDiff diff) {
+		CommandLineEditor current = editor;
+		return current != null && current.showDiff(diff);
+	}
+
 	String readChatLine(String prompt) {
 		return readLine(prompt, true);
 	}

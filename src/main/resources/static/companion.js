@@ -7,9 +7,12 @@ const view = {
   pair: byId("pair"),
   token: byId("token"),
   pairError: byId("pair-error"),
+  menuToggle: byId("menu-toggle"),
+  menu: byId("workspace-menu"),
   signOut: byId("sign-out"),
   workspace: byId("workspace"),
   chats: byId("recents-toggle"),
+  backToChat: byId("back-to-chat"),
   sessionList: byId("session-list"),
   noRecents: byId("no-recents"),
   newChat: byId("new-chat"),
@@ -19,35 +22,77 @@ const view = {
   messages: byId("messages"),
   liveMessages: byId("live-messages"),
   routingStatus: byId("routing-status"),
+  routedModel: byId("routed-model"),
   runStatus: byId("run-status"),
   stop: byId("stop-run"),
+  stopLabel: byId("stop-label"),
   workspaceStatus: byId("workspace-status"),
   composer: byId("composer"),
   message: byId("message"),
+  send: byId("send-message"),
+  startRecording: byId("start-recording"),
+  stopRecording: byId("stop-recording"),
+  commandPicker: byId("command-picker"),
+  commandOptions: byId("command-options"),
+  commandDialog: byId("command-dialog"),
+  commandTitle: byId("command-title"),
+  commandContent: byId("command-content"),
+  localThinking: byId("local-thinking"),
+  modelControl: byId("model-control"),
+  modelPicker: byId("model-picker"),
+  modelChoice: byId("model-choice"),
+  modelOptions: byId("model-options"),
   approvals: byId("approvals-toggle"),
+  menuApprovals: byId("menu-approvals"),
   approvalCount: byId("approval-count"),
+  menuApprovalCount: byId("menu-approval-count"),
+  approvalPopup: byId("approval-popup"),
+  approvalPopupChat: byId("approval-popup-chat"),
+  approvalPopupAction: byId("approval-popup-action"),
+  approvalPopupButtons: byId("approval-popup-buttons"),
+  approvalPopupFeedback: byId("approval-popup-feedback"),
+  dismissApproval: byId("dismiss-approval"),
+  approvalAnnouncement: byId("approval-announcement"),
   approvalDialog: byId("approvals-dialog"),
   approvalList: byId("approval-list"),
   approvalFeedback: byId("approval-feedback"),
   noApprovals: byId("no-approvals"),
+  usage: byId("usage-toggle"),
+  usageDialog: byId("usage-dialog"),
+  usageChat: byId("usage-chat"),
+  usageAll: byId("usage-all"),
+  usageRefresh: byId("usage-refresh"),
+  usageStatus: byId("usage-status"),
+  usageReport: byId("usage-report"),
+  usageContext: byId("usage-context"),
+  usageMetrics: byId("usage-metrics"),
+  usageNotes: byId("usage-notes"),
+  usageBreakdown: byId("usage-breakdown"),
+  usageModels: byId("usage-models"),
 };
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const numberFormat = new Intl.NumberFormat();
 const activeStatuses = new Set(["QUEUED", "RUNNING", "WAITING_FOR_APPROVAL"]);
 const labels = {
-  QUEUED: "Queued",
-  RUNNING: "ModelFlow is working…",
+  QUEUED: "Waiting in queue",
   WAITING_FOR_APPROVAL: "Waiting for approval",
   FAILED: "The message could not be completed.",
   CANCELLED: "The message was cancelled.",
 };
-const routes = { LOCAL: "Pinned to local", CLOUD_FAST: "Pinned to fast cloud", CLOUD_STRONG: "Pinned to strong cloud" };
+const tiers = { LOCAL: "Local", CLOUD_FAST: "Fast cloud", CLOUD_STRONG: "Strong cloud" };
+const modelChoices = Array.from(view.modelOptions.children);
+const modelDescriptions = modelChoices.map((option) => option.querySelector(".model-detail").textContent);
+const recordingFormats = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"];
+const recordingLimit = 10 * 1024 * 1024;
 
 let connected = false;
 let generation = 0;
 let sessionRequest = 0;
 let workspaceRequest = 0;
+let usageRequest = 0;
+let usageScope = "chat";
 let timer;
 let events;
 let refreshing = false;
@@ -58,14 +103,28 @@ let currentTurns = null;
 let currentRun = null;
 let sessions = [];
 let savedApprovals = [];
-let transcriptKey = "";
+let modelNames = {};
+let pinnedModel = null;
+let localThinking = null;
 let approvalKey = "";
 let sidebarKey = "";
 let sending = false;
 let changingSession = false;
-let stopping = false;
+let pendingModel;
+let stoppingRun = null;
+let popupApproval = null;
+let dismissedApprovals = new Set();
+let commandCatalog = null;
+let commandMatches = [];
+let commandSelection = 0;
+let commandsDismissed = false;
+let voiceCapture = null;
+let speakReplies = false;
 const drafts = new Map();
 const acting = new Set();
+const liveCards = new Map();
+const completedRuns = new Map();
+const openDiffs = new Set();
 
 class RequestError extends Error {
   constructor(status) {
@@ -74,17 +133,20 @@ class RequestError extends Error {
   }
 }
 
-async function api(path, { method = "GET", data, token } = {}) {
+async function api(path, { method = "GET", data, body, token, timeoutMs = 12000 } = {}) {
   const headers = { "X-ModelFlow-Client": "web" };
   if (token) headers.Authorization = `Bearer ${token}`;
-  if (data !== undefined) headers["Content-Type"] = "application/json";
+  if (data !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(data);
+  }
   const controller = new AbortController();
-  const timeout = window.setTimeout(() => controller.abort(), 12000);
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(path, {
       method,
       headers,
-      body: data === undefined ? undefined : JSON.stringify(data),
+      body,
       credentials: "same-origin",
       cache: "no-store",
       signal: controller.signal,
@@ -126,6 +188,7 @@ function setConnected(value) {
   generation++;
   view.connect.hidden = value;
   view.actions.hidden = !value;
+  view.menuToggle.hidden = !value;
   view.workspace.hidden = !value;
   view.token.value = "";
   window.clearTimeout(timer);
@@ -133,32 +196,55 @@ function setConnected(value) {
   events?.close();
   events = undefined;
   if (value) {
+    dismissedApprovals = readDismissedApprovals();
     lastSessionRefresh = 0;
     setWorkspaceStatus("");
     renderSidebar();
     connectEvents();
     scheduleRefresh(0);
   } else {
+    toggleMenu(false);
     if (view.approvalDialog.open) view.approvalDialog.close();
+    if (view.usageDialog.open) view.usageDialog.close();
+    if (view.commandDialog.open) view.commandDialog.close();
+    discardVoiceCapture();
+    stopSpeaking();
+    speakReplies = false;
+    commandCatalog = null;
+    closeCommandPicker();
+    setModelOptions(false);
     selected = null;
     currentTurns = null;
     currentRun = null;
+    stoppingRun = null;
+    pendingModel = undefined;
+    modelNames = {};
+    pinnedModel = null;
+    localThinking = null;
+    view.localThinking.checked = false;
     sessions = [];
     savedApprovals = [];
+    dismissedApprovals.clear();
+    saveDismissedApprovals();
     acting.clear();
     drafts.clear();
+    liveCards.clear();
+    completedRuns.clear();
+    openDiffs.clear();
     view.message.value = "";
     view.messages.replaceChildren();
     view.liveMessages.replaceChildren();
     view.approvalList.replaceChildren();
+    view.approvalAnnouncement.textContent = "";
     view.sessionList.replaceChildren();
     view.empty.hidden = false;
-    showMessage(view.runStatus);
-    showMessage(view.routingStatus);
-    view.stop.hidden = true;
-    sidebarKey = transcriptKey = approvalKey = "";
+    view.runStatus.textContent = "";
+    view.routingStatus.hidden = true;
+    sidebarKey = approvalKey = "";
+    renderApprovals();
     toggleChats(false);
   }
+  renderModelPicker();
   updateComposer();
 }
 
@@ -181,8 +267,16 @@ function titleFor(id) {
 }
 
 function toggleChats(open) {
+  if (open) closeCommandPicker();
+  if (open) setModelOptions(false);
   view.workspace.dataset.chats = String(open);
-  view.chats.setAttribute("aria-expanded", String(open));
+}
+
+function toggleMenu(open, restoreFocus = false) {
+  view.menu.hidden = !open;
+  view.menuToggle.setAttribute("aria-expanded", String(open));
+  if (open) view.chats.focus();
+  else if (restoreFocus) view.menuToggle.focus();
 }
 
 function renderSidebar() {
@@ -225,16 +319,26 @@ function selectChat(id, fromSidebar = false) {
   }
   if (view.message.value) drafts.set(selected, view.message.value);
   else drafts.delete(selected);
+  if (voiceCapture) {
+    discardVoiceCapture();
+    setWorkspaceStatus("");
+  }
+  stopSpeaking();
+  closeCommandPicker();
+  setModelOptions(false);
   selected = id;
   currentTurns = null;
   currentRun = null;
+  stoppingRun = null;
   rememberSelection(id);
-  transcriptKey = "";
-  showMessage(view.runStatus);
-  view.stop.hidden = true;
+  liveCards.clear();
+  completedRuns.clear();
+  openDiffs.clear();
+  view.runStatus.textContent = "";
   view.messages.replaceChildren();
   view.liveMessages.replaceChildren();
   view.empty.hidden = false;
+  renderRouting();
   view.message.value = drafts.get(id) || "";
   renderSidebar();
   if (fromSidebar) view.title.focus();
@@ -242,7 +346,201 @@ function selectChat(id, fromSidebar = false) {
 }
 
 function updateComposer() {
-  view.composer.querySelector("button").disabled = !selected || sending || changingSession;
+  const recording = voiceCapture?.recorder?.state === "recording";
+  const busy = !connected || !selected || sending || changingSession || pendingModel !== undefined || Boolean(voiceCapture);
+  view.startRecording.hidden = Boolean(recording);
+  view.startRecording.disabled = busy;
+  view.stopRecording.hidden = !recording;
+  view.send.hidden = recording;
+  view.send.disabled = busy;
+  renderStop();
+}
+
+function renderStop() {
+  const stopping = currentRun !== null && stoppingRun === currentRun;
+  view.stop.hidden = currentRun === null;
+  view.stop.disabled = stopping;
+  const label = stopping ? "Stopping…" : "Stop";
+  if (view.stopLabel.textContent !== label) view.stopLabel.textContent = label;
+  view.stop.setAttribute("aria-label", stopping ? "Stopping generation" : "Stop generation");
+  const placeholder = currentRun === null ? "Message or type /" : "Message";
+  if (view.message.placeholder !== placeholder) view.message.placeholder = placeholder;
+}
+
+function renderModelPicker() {
+  const model = pendingModel === undefined ? pinnedModel : pendingModel;
+  const label = tiers[model] || "Automatic";
+  if (view.modelChoice.textContent !== label) view.modelChoice.textContent = label;
+  view.modelPicker.disabled = !connected || !selected;
+  view.modelPicker.setAttribute("aria-disabled", String(view.modelPicker.disabled || pendingModel !== undefined));
+  view.localThinking.disabled = !connected || !selected;
+  modelChoices.forEach((option, index) => {
+    const tier = option.dataset.model;
+    option.setAttribute("aria-selected", String(tier === (model || "")));
+    const detail = option.querySelector(".model-detail");
+    const description = modelNames[tier] || modelDescriptions[index];
+    if (detail.textContent !== description) detail.textContent = description;
+  });
+}
+
+function setModelOptions(open, restoreFocus = false) {
+  if (open && (view.modelPicker.disabled || pendingModel !== undefined)) return;
+  view.modelOptions.hidden = !open;
+  view.modelPicker.setAttribute("aria-expanded", String(open));
+  if (open) {
+    closeCommandPicker();
+    (view.modelOptions.querySelector('[aria-selected="true"]') || modelChoices[0]).focus();
+  } else if (restoreFocus) {
+    view.modelPicker.focus();
+  }
+}
+
+function handleModelKeys(event) {
+  if (view.modelOptions.hidden) {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      setModelOptions(true);
+    }
+    return;
+  }
+  const index = modelChoices.indexOf(document.activeElement);
+  switch (event.key) {
+    case "ArrowUp":
+    case "ArrowDown": {
+      event.preventDefault();
+      const offset = event.key === "ArrowUp" ? -1 : 1;
+      modelChoices[(index + offset + modelChoices.length) % modelChoices.length].focus();
+      break;
+    }
+    case "Home":
+    case "End":
+      event.preventDefault();
+      modelChoices[event.key === "Home" ? 0 : modelChoices.length - 1].focus();
+      break;
+    case " ":
+    case "Enter":
+      if (index === -1) break;
+      event.preventDefault();
+      selectModel(modelChoices[index].dataset.model || null);
+      break;
+    case "Escape":
+      event.preventDefault();
+      setModelOptions(false, true);
+      break;
+    case "Tab":
+      setModelOptions(false, true);
+      break;
+  }
+}
+
+async function selectModel(model) {
+  setModelOptions(false, true);
+  if (!connected || !selected || pendingModel !== undefined || model === pinnedModel) return;
+  const expected = generation;
+  pendingModel = model;
+  renderModelPicker();
+  updateComposer();
+  setWorkspaceStatus("");
+  try {
+    await api("/api/workspace/model", { method: "PUT", data: { model } });
+    if (expected !== generation) return;
+    workspaceRequest++;
+    pinnedModel = model;
+  } catch (error) {
+    failed(error, "Couldn’t change the routing model.", expected);
+  } finally {
+    if (expected === generation) {
+      pendingModel = undefined;
+      renderModelPicker();
+      updateComposer();
+      scheduleRefresh(0);
+    }
+  }
+}
+
+function commandRow(command) {
+  const button = make("button", "command-row");
+  button.type = "button";
+  const description = command.name === "/listen" ? "Speak a message using this device’s microphone"
+    : command.name === "/exit" || command.name === "/quit" ? "Sign out of the browser"
+      : command.description;
+  button.append(make("code", "", command.name), make("span", "", description));
+  button.addEventListener("click", () => chooseCommand(command, true));
+  return button;
+}
+
+function closeCommandPicker() {
+  commandsDismissed = true;
+  commandMatches = [];
+  view.commandPicker.hidden = true;
+  view.message.removeAttribute("aria-activedescendant");
+}
+
+function renderCommandPicker() {
+  const prefix = view.message.value.trimStart().toLowerCase();
+  commandMatches = !commandsDismissed && prefix.startsWith("/")
+    ? (commandCatalog || []).filter((command) => command.name.startsWith(prefix)) : [];
+  view.commandPicker.hidden = commandMatches.length === 0;
+  view.commandOptions.replaceChildren(...commandMatches.map((command, index) => {
+    const button = commandRow(command);
+    button.id = `command-option-${index}`;
+    button.tabIndex = -1;
+    button.setAttribute("role", "option");
+    return button;
+  }));
+  if (commandMatches.length) highlightCommand(0);
+  else view.message.removeAttribute("aria-activedescendant");
+}
+
+function highlightCommand(index) {
+  commandSelection = (index + commandMatches.length) % commandMatches.length;
+  Array.from(view.commandOptions.children).forEach((option, position) => {
+    option.setAttribute("aria-selected", String(position === commandSelection));
+  });
+  const option = view.commandOptions.children[commandSelection];
+  view.message.setAttribute("aria-activedescendant", option.id);
+  option.scrollIntoView({ block: "nearest" });
+}
+
+function chooseCommand(command, run) {
+  if (view.send.disabled) return;
+  if (view.commandDialog.open) view.commandDialog.close();
+  view.message.value = command.name + (command.takesArgument ? " " : "");
+  closeCommandPicker();
+  view.message.focus();
+  if (run && !command.takesArgument) view.composer.requestSubmit();
+}
+
+function handleComposerKey(event) {
+  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key === "Enter" && voiceCapture?.recorder?.state === "recording") {
+    event.preventDefault();
+    voiceCapture.recorder.stop();
+    return;
+  }
+  if (event.shiftKey) return;
+  if (commandMatches.length) {
+    switch (event.key) {
+      case "ArrowDown":
+      case "ArrowUp":
+        event.preventDefault();
+        highlightCommand(commandSelection + (event.key === "ArrowDown" ? 1 : -1));
+        return;
+      case "Tab":
+      case "Enter":
+        event.preventDefault();
+        chooseCommand(commandMatches[commandSelection], event.key === "Enter");
+        return;
+      case "Escape":
+        event.preventDefault();
+        closeCommandPicker();
+        return;
+    }
+  }
+  if (event.key === "Enter" && view.message.value.trimStart().startsWith("/")) {
+    event.preventDefault();
+    if (!view.send.disabled) view.composer.requestSubmit();
+  }
 }
 
 function bubble(author, text, pending = false) {
@@ -250,6 +548,248 @@ function bubble(author, text, pending = false) {
   const article = make("article", `message message-${side}${pending ? " message-pending" : ""}`);
   article.append(make("p", "message-label", author), make("p", "message-text", text));
   return article;
+}
+
+function modelLabel(tier, model) {
+  return [tiers[tier], model].filter(Boolean).join(" · ");
+}
+
+function answeredModel(turn) {
+  const lastStream = turn.usage?.findLast((stream) => stream.tier === turn.model && stream.completed);
+  return modelLabel(turn.model, lastStream?.model);
+}
+
+function renderRouting(run) {
+  const turn = currentTurns?.at(-1);
+  let model = "";
+  if (run?.model) model = `In use · ${modelLabel(run.model, modelNames[run.model])}`;
+  else if (run?.status === "RUNNING") model = "Selecting a model…";
+  else if (turn) model = `Last used · ${answeredModel(turn)}`;
+  view.routingStatus.hidden = !model;
+  view.routingStatus.dataset.active = String(Boolean(run?.model));
+  if (view.routedModel.textContent !== model) view.routedModel.textContent = model;
+}
+
+function thinkingBlock(open) {
+  const details = make("details", "thinking");
+  details.open = open;
+  const summary = make("summary", "", "Thinking");
+  const text = make("p", "thinking-text");
+  const truncated = make("p", "thinking-note", "Additional thinking text was omitted.");
+  details.append(summary, text, truncated);
+  return { details, summary, text, truncated };
+}
+
+function updateThinking(block, run) {
+  block.details.hidden = !run?.thinking;
+  if (!run?.thinking) return;
+  const label = run.status === "RUNNING" && !run.reply ? "Thinking…" : "Thinking";
+  if (block.summary.textContent !== label) block.summary.textContent = label;
+  if (block.text.textContent !== run.thinking) block.text.textContent = run.thinking;
+  block.truncated.hidden = !run.thinkingTruncated;
+}
+
+function diffStats(added, removed) {
+  const stats = make("span", "diff-stats");
+  if (added != null && removed != null) {
+    const plus = make("span", "diff-added", `+${numberFormat.format(added)}`);
+    plus.setAttribute("aria-label", `${added} lines added`);
+    const minus = make("span", "diff-removed", `−${numberFormat.format(removed)}`);
+    minus.setAttribute("aria-label", `${removed} lines removed`);
+    stats.append(plus, minus);
+  }
+  return stats;
+}
+
+function diffPatch(change) {
+  const patch = make("div", "diff-patch");
+  patch.tabIndex = 0;
+  patch.setAttribute("aria-label", "Diff with old and new line numbers");
+  for (const hunk of change.hunks) {
+    const header = `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`;
+    patch.append(make("div", "diff-hunk", header));
+    let oldLine = hunk.oldStart;
+    let newLine = hunk.newStart;
+    for (const line of hunk.lines) {
+      const marker = line[0];
+      if (marker === "\\") {
+        patch.append(make("div", "diff-note", line));
+        continue;
+      }
+      const row = make("div", `diff-row ${marker === "+" ? "diff-insertion" : marker === "-" ? "diff-deletion" : ""}`);
+      row.append(make("span", "diff-number", marker === "+" ? "" : String(oldLine++)),
+        make("span", "diff-number", marker === "-" ? "" : String(newLine++)),
+        make("span", "diff-marker", marker),
+        make("code", "diff-line", line.slice(1)));
+      patch.append(row);
+    }
+  }
+  if (change.notice) patch.append(make("p", "diff-note", change.notice));
+  return patch;
+}
+
+function diffCard(change) {
+  const details = make("details", "diff-card");
+  const summary = make("summary", "diff-summary");
+  const file = make("span", "diff-file");
+  const operation = { CREATED: "Created", MODIFIED: "Edited", DELETED: "Deleted" }[change.kind];
+  const path = make("code", "diff-path");
+  for (const part of change.path.split(/(?<=[/\\])/)) path.append(part, make("wbr"));
+  file.append(make("span", "diff-operation", operation), path);
+  const toggle = make("span", "diff-toggle");
+  toggle.append(make("span", "diff-show", "Show details"), make("span", "diff-hide", "Hide details"));
+  summary.append(file, diffStats(change.added, change.removed), toggle);
+  details.append(summary);
+  details.open = openDiffs.has(change.id);
+  if (details.open) details.append(diffPatch(change));
+  details.addEventListener("toggle", () => {
+    if (details.open) {
+      openDiffs.add(change.id);
+      if (details.children.length === 1) details.append(diffPatch(change));
+    } else {
+      openDiffs.delete(change.id);
+    }
+  });
+  return details;
+}
+
+function fileChangesPanel() {
+  const panel = make("section", "file-changes");
+  panel.setAttribute("aria-label", "File changes");
+  panel.hidden = true;
+  panel.append(make("div", "diff-totals"), make("div", "diff-cards"));
+  return panel;
+}
+
+function renderFileChanges(panel, changes = []) {
+  if (!changes.length) return;
+  const [totals, cards] = panel.children;
+  if (cards.children.length === changes.length) return;
+  for (const change of changes.slice(cards.children.length)) cards.append(diffCard(change));
+  const files = new Set(changes.map((change) => change.path)).size;
+  const counted = changes.filter((change) => change.added != null && change.removed != null);
+  totals.replaceChildren(make("span", "", `${files} ${files === 1 ? "file" : "files"} changed`));
+  if (counted.length) {
+    if (counted.length < changes.length) totals.append(make("span", "diff-known", "Known totals"));
+    totals.append(diffStats(counted.reduce((sum, change) => sum + change.added, 0),
+      counted.reduce((sum, change) => sum + change.removed, 0)));
+  }
+  totals.hidden = changes.length < 2;
+  panel.hidden = false;
+}
+
+function requestTokens(usage) {
+  if (!usage?.some((stream) => stream.inputTokens || stream.outputTokens || stream.totalTokens)) {
+    return "Token counts unavailable";
+  }
+  let input = 0;
+  let output = 0;
+  let total = 0;
+  let partial = false;
+  for (const stream of usage) {
+    input += stream.inputTokens;
+    output += stream.outputTokens;
+    total += stream.totalTokens;
+    partial ||= !stream.completed || !(stream.inputTokens || stream.outputTokens || stream.totalTokens);
+  }
+  return `${numberFormat.format(input)} in · ${numberFormat.format(output)} out · ${numberFormat.format(total)} tokens${partial ? " (partial)" : ""}`;
+}
+
+function savedReply(turn, index) {
+  const reply = bubble(`ModelFlow · ${answeredModel(turn)}`, turn.assistant);
+  const body = reply.querySelector(".message-text");
+  const run = completedRuns.get(index);
+  if (run?.thinking) {
+    const block = thinkingBlock(false);
+    updateThinking(block, run);
+    body.before(block.details);
+  }
+  if (run?.tools?.length) {
+    const tools = make("div", "tool-activities");
+    renderToolActivities(tools, run.tools);
+    body.before(tools);
+  }
+  if (turn.fileChanges?.length) {
+    const changes = fileChangesPanel();
+    renderFileChanges(changes, turn.fileChanges);
+    body.before(changes);
+  }
+  reply.append(make("p", "request-usage", `Completed · ${requestTokens(turn.usage)}`));
+  return reply;
+}
+
+function renderToolActivities(panel, tools = []) {
+  panel.hidden = !tools.length;
+  tools.forEach((tool, index) => {
+    let item = panel.children[index];
+    if (!item) {
+      item = make("details", "tool-activity");
+      const result = make("div", "tool-result");
+      result.hidden = true;
+      result.append(make("p", "tool-label", "Result"), make("pre"));
+      item.append(make("summary"), make("p", "tool-label", "Arguments"), make("pre", "", tool.arguments), result);
+      panel.append(item);
+    }
+    if (item.dataset.status === tool.status) return;
+    item.dataset.status = tool.status;
+    const status = { REQUESTED: "Requested", RETURNED: "Returned", FAILED: "Failed", STOPPED: "Stopped" }[tool.status];
+    item.firstElementChild.textContent = `${tool.name} · ${status}`;
+    const result = item.lastElementChild;
+    result.hidden = tool.status === "REQUESTED";
+    result.lastElementChild.textContent = tool.result || "No output";
+  });
+}
+
+function runActivity(run) {
+  if (run.status !== "RUNNING") return run.detail || labels[run.status];
+  const tools = run.tools?.filter((tool) => tool.status === "REQUESTED") || [];
+  if (tools.length === 1) return `Running ${tools[0].name}…`;
+  if (tools.length > 1) return `Running ${tools.length} tool calls…`;
+  if (run.progress) return run.progress;
+  if (run.reply) return "Writing…";
+  if (!run.model) return "Selecting a model…";
+  return "Thinking…";
+}
+
+function renderLiveRuns(runs) {
+  const ids = runs.map((run) => run.id);
+  const changed = ids.length !== liveCards.size || ids.some((id) => !liveCards.has(id));
+  for (const run of runs) {
+    let card = liveCards.get(run.id);
+    if (!card) {
+      const user = bubble("You", run.message, true);
+      const assistant = make("article", "message message-model live-reply");
+      const label = make("p", "message-label");
+      const thought = thinkingBlock(true);
+      const tools = make("div", "tool-activities");
+      const fileChanges = fileChangesPanel();
+      const reply = make("p", "message-text");
+      const activity = make("p", "run-activity");
+      assistant.append(label, thought.details, tools, fileChanges, reply, activity);
+      card = { user, assistant, label, thought, tools, fileChanges, reply, activity };
+      liveCards.set(run.id, card);
+    }
+    card.label.textContent = run.model ? `ModelFlow · ${modelLabel(run.model, modelNames[run.model])}` : "ModelFlow";
+    updateThinking(card.thought, run);
+    renderToolActivities(card.tools, run.tools);
+    renderFileChanges(card.fileChanges, run.fileChanges);
+    if (card.reply.textContent !== (run.reply || "")) showMessage(card.reply, run.reply || "");
+    card.reply.hidden = !run.reply;
+    const status = runActivity(run);
+    const activity = run.thinking && status === "Thinking…" ? "" : status;
+    if (card.activity.textContent !== activity) showMessage(card.activity, activity);
+    card.activity.dataset.active = String(run.status === "RUNNING");
+    card.activity.dataset.error = String(run.status === "FAILED");
+  }
+  if (changed) {
+    for (const id of liveCards.keys()) {
+      if (!ids.includes(id)) liveCards.delete(id);
+    }
+    view.liveMessages.replaceChildren(...ids.flatMap((id) => {
+      const { user, assistant } = liveCards.get(id);
+      return [user, assistant];
+    }));
+  }
 }
 
 async function refreshWorkspace(expected) {
@@ -263,23 +803,62 @@ async function refreshWorkspace(expected) {
     lastSessionRefresh = 0;
   }
   savedApprovals = snapshot.approvals;
+  const pending = new Set(savedApprovals.map((item) => item.id));
+  const count = dismissedApprovals.size;
+  for (const id of dismissedApprovals) {
+    if (!pending.has(id)) dismissedApprovals.delete(id);
+  }
+  if (count !== dismissedApprovals.size) saveDismissedApprovals();
   renderApprovals();
-  showMessage(view.routingStatus, routes[snapshot.model]);
+  modelNames = snapshot.models || {};
+  pinnedModel = snapshot.model;
+  renderModelPicker();
+  if (localThinking === null) {
+    localThinking = snapshot.localThinking === true;
+    view.localThinking.checked = localThinking;
+  }
   renderTranscript(snapshot.turns, snapshot.runs);
 }
 
 function renderTranscript(turns, runs) {
   const firstRender = currentTurns === null;
+  const previous = currentTurns || [];
+  const previousTurns = previous.length;
   const scroll = view.transcript;
   const atEnd = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 72;
   if (turns) {
     currentTurns = turns;
+    if (!firstRender && speakReplies) {
+      for (const turn of turns.slice(previousTurns)) {
+        if (turn.assistant.trim()) window.speechSynthesis.speak(new SpeechSynthesisUtterance(turn.assistant));
+      }
+    }
+  }
+  const changedActivity = new Set();
+  for (const run of runs) {
+    if ((!run.thinking && !run.tools?.length) || run.status !== "COMPLETED"
+        || currentTurns?.[run.turnIndex]?.user !== run.message || completedRuns.has(run.turnIndex)) continue;
+    completedRuns.set(run.turnIndex, run);
+    changedActivity.add(run.turnIndex);
+  }
+  if (turns || changedActivity.size) {
     const items = document.createDocumentFragment();
-    for (const turn of turns) items.append(bubble("You", turn.user), bubble("ModelFlow", turn.assistant));
-    view.messages.replaceChildren(items);
+    const nodes = view.messages.children;
+    currentTurns.forEach((turn, index) => {
+      if (index >= previousTurns) {
+        items.append(bubble("You", turn.user), savedReply(turn, index));
+      } else if (previous[index] !== turn && JSON.stringify(previous[index]) !== JSON.stringify(turn)) {
+        nodes[index * 2].replaceWith(bubble("You", turn.user));
+        nodes[index * 2 + 1].replaceWith(savedReply(turn, index));
+      } else if (changedActivity.has(index)) {
+        nodes[index * 2 + 1].replaceWith(savedReply(turn, index));
+      }
+    });
+    while (nodes.length > currentTurns.length * 2) view.messages.lastElementChild.remove();
+    view.messages.append(items);
     const summary = sessions.find((session) => session.id === selected);
-    if (summary && turns.length && !summary.firstMessage) {
-      summary.firstMessage = turns[0].user;
+    if (summary && currentTurns.length && !summary.firstMessage) {
+      summary.firstMessage = currentTurns[0].user;
       lastSessionRefresh = 0;
       renderSidebar();
     }
@@ -290,26 +869,141 @@ function renderTranscript(turns, runs) {
   const latest = runs.at(-1);
   const problem = latest && (latest.status === "FAILED" || latest.status === "CANCELLED") ? latest : null;
   const shownRuns = problem ? [...active, problem] : active;
-  const key = JSON.stringify(shownRuns);
-  if (key !== transcriptKey) {
-    transcriptKey = key;
-    const items = document.createDocumentFragment();
-    for (const run of shownRuns) {
-      const item = bubble("You", run.message, true);
-      if (run.status !== "RUNNING") item.append(make("p", "run-status", run.detail || labels[run.status]));
-      items.append(item);
-      if (run.reply) items.append(bubble("ModelFlow", run.reply));
-    }
-    view.liveMessages.replaceChildren(items);
-  }
+  renderLiveRuns(shownRuns);
   view.empty.hidden = Boolean(turnCount || shownRuns.length);
   const state = active.find((run) => run.status === "WAITING_FOR_APPROVAL") || active[0];
-  const status = state ? labels[state.status] : "";
-  if (view.runStatus.textContent !== status) showMessage(view.runStatus, status);
-  currentRun = active.find((run) => run.status !== "QUEUED")?.id || null;
-  view.stop.hidden = !currentRun;
-  view.stop.disabled = stopping;
+  const status = state ? runActivity(state) : "";
+  if (view.runStatus.textContent !== status) view.runStatus.textContent = status;
+  renderRouting(state);
+  currentRun = (active.find((run) => run.status !== "QUEUED") || active[0])?.id || null;
+  if (stoppingRun && !active.some((run) => run.id === stoppingRun)) stoppingRun = null;
+  renderStop();
   if (firstRender || atEnd) scroll.scrollTop = scroll.scrollHeight;
+  if (turns && view.usageDialog.open) refreshUsage(firstRender && usageScope === "chat");
+}
+
+function hasCounts(totals) {
+  return totals.streams > totals.streamsWithoutCounts;
+}
+
+function countLabel(count, singular, plural = `${singular}s`) {
+  return `${numberFormat.format(count)} ${count === 1 ? singular : plural}`;
+}
+
+function renderUsage(summary) {
+  const { totals, models, sessions, requests, requestsWithoutUsage, unreadableSessions } = summary;
+  view.usageContext.textContent = usageScope === "chat" ? titleFor(selected) : countLabel(sessions, "saved chat");
+  const partial = requestsWithoutUsage || unreadableSessions || totals.streamsWithoutCounts || totals.incompleteStreams;
+  const showTokens = hasCounts(totals) || (requests === 0 && !unreadableSessions);
+  const metrics = [
+    [partial ? "Recorded tokens" : "Total tokens", totals.totalTokens, showTokens],
+    ["Input tokens", totals.inputTokens, showTokens],
+    ["Output tokens", totals.outputTokens, showTokens],
+    ["Requests", requests, true],
+  ];
+  view.usageMetrics.replaceChildren(...metrics.map(([label, value, available]) => {
+    const item = make("div", "usage-metric");
+    item.append(make("dt", "", label), make("dd", "", available ? numberFormat.format(value) : "Unavailable"));
+    return item;
+  }));
+  const notes = [];
+  if (requestsWithoutUsage) notes.push(`${countLabel(requestsWithoutUsage, "request")} without a usage record.`);
+  if (totals.streamsWithoutCounts) notes.push(`${countLabel(totals.streamsWithoutCounts, "stream")} without token counts.`);
+  if (totals.incompleteStreams) notes.push(`${countLabel(totals.incompleteStreams, "incomplete stream")}.`);
+  if (unreadableSessions) notes.push(`${countLabel(unreadableSessions, "saved chat")} could not be read.`);
+  if (!requests && !unreadableSessions) notes.push("No completed requests yet.");
+  showMessage(view.usageNotes, notes.join(" "));
+  view.usageBreakdown.hidden = models.length === 0;
+  view.usageModels.replaceChildren(...models.map(({ tier, model, totals }) => {
+    const row = make("tr");
+    const name = make("th");
+    const reported = hasCounts(totals);
+    const coverage = !reported ? "Unavailable" : totals.incompleteStreams || totals.streamsWithoutCounts
+      ? "Partial" : "Reported";
+    name.scope = "row";
+    name.append(
+      make("span", "usage-model-name", model || "Unknown model"),
+      make("span", "usage-tier", tiers[tier]),
+      make("span", "usage-model-meta", `${countLabel(totals.streams, "stream")} · ${coverage}`),
+    );
+    row.append(name);
+    for (const count of [totals.inputTokens, totals.outputTokens, totals.totalTokens]) {
+      row.append(make("td", "usage-number", reported ? numberFormat.format(count) : "—"));
+    }
+    row.append(make("td", "usage-wide usage-number", numberFormat.format(totals.streams)));
+    row.append(make("td", "usage-wide usage-coverage", coverage));
+    return row;
+  }));
+  view.usageReport.hidden = false;
+}
+
+async function refreshUsage(reset = false) {
+  const expected = generation;
+  const request = ++usageRequest;
+  const session = usageScope === "chat" ? selected : null;
+  if (reset) view.usageReport.hidden = true;
+  if (usageScope === "chat" && !session) {
+    showMessage(view.usageStatus, "Opening the chat…");
+    return;
+  }
+  showMessage(view.usageStatus, "Loading token usage…");
+  try {
+    const summary = await api(session ? `/api/usage?session=${session}` : "/api/usage");
+    if (request !== usageRequest || expected !== generation || !view.usageDialog.open) return;
+    renderUsage(summary);
+    showMessage(view.usageStatus);
+  } catch (error) {
+    if (request !== usageRequest || !view.usageDialog.open) return;
+    failed(error, "Couldn’t load token usage. Use Refresh to try again.", expected, view.usageStatus);
+  }
+}
+
+function setUsageScope(scope) {
+  if (usageScope === scope) return;
+  usageScope = scope;
+  view.usageChat.setAttribute("aria-pressed", String(scope === "chat"));
+  view.usageAll.setAttribute("aria-pressed", String(scope === "all"));
+}
+
+function openUsage(scope = usageScope) {
+  setUsageScope(scope);
+  if (!view.usageDialog.open) view.usageDialog.showModal();
+  refreshUsage(true);
+}
+
+function readDismissedApprovals() {
+  try {
+    const ids = JSON.parse(sessionStorage.getItem("modelflow.dismissedApprovals"));
+    return new Set(Array.isArray(ids) ? ids : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveDismissedApprovals() {
+  try {
+    sessionStorage.setItem("modelflow.dismissedApprovals", JSON.stringify([...dismissedApprovals]));
+  } catch {
+    // The current page can still remember dismissals when storage is unavailable.
+  }
+}
+
+function approvalButtons(id) {
+  return [
+    ["reject", "Reject", "decision reject"],
+    ["approve", "Approve once", "primary decision"],
+  ].map(([decision, label, style]) => {
+    const button = make("button", style, label);
+    button.type = "button";
+    button.disabled = acting.has(id);
+    button.addEventListener("click", () => answerApproval(id, decision));
+    return button;
+  });
+}
+
+function approvalExpiry(item) {
+  const expires = new Date(item.expiresAt);
+  return Number.isFinite(expires.getTime()) ? `Expires at ${timeFormat.format(expires)}` : "";
 }
 
 function approvalCard(item) {
@@ -320,58 +1014,100 @@ function approvalCard(item) {
     view.approvalDialog.close();
     chooseChat(item.sessionId);
   });
-  const expires = new Date(item.expiresAt);
   const controls = make("div", "approval-buttons");
-  for (const [decision, label, style] of [
-    ["reject", "Reject", "quiet reject"],
-    ["approve", "Approve once", "primary"],
-  ]) {
-    const button = make("button", style, label);
-    button.type = "button";
-    button.disabled = acting.has(item.id);
-    button.addEventListener("click", () => answerApproval(item.id, decision));
-    controls.append(button);
-  }
+  controls.append(...approvalButtons(item.id));
   card.append(chat, make("pre", "approval-action", item.action));
-  if (Number.isFinite(expires.getTime())) {
-    card.append(make("p", "approval-expiry", `Expires at ${timeFormat.format(expires)}`));
-  }
+  const expiry = approvalExpiry(item);
+  if (expiry) card.append(make("p", "approval-expiry", expiry));
   card.append(controls);
   return card;
 }
 
 function renderApprovals() {
   const count = savedApprovals.length;
-  view.approvalCount.hidden = count === 0;
-  view.approvalCount.textContent = count;
+  for (const badge of [view.approvalCount, view.menuApprovalCount]) {
+    badge.hidden = count === 0;
+    badge.textContent = count > 99 ? "99+" : count;
+  }
+  view.approvals.setAttribute("aria-label", count ? `Approvals, ${count} pending` : "Approvals");
   view.noApprovals.hidden = count > 0;
+  renderApprovalPopup();
   const key = JSON.stringify(savedApprovals.map((row) => [row, titleFor(row.sessionId), acting.has(row.id)]));
   if (key === approvalKey) return;
   approvalKey = key;
   view.approvalList.replaceChildren(...savedApprovals.map(approvalCard));
 }
 
+function renderApprovalPopup() {
+  const item = view.approvalDialog.open ? null : (savedApprovals.find((approval) => approval.id === popupApproval)
+    || savedApprovals.find((approval) => !dismissedApprovals.has(approval.id)));
+  view.approvalPopup.hidden = !item;
+  if (!item) {
+    popupApproval = null;
+    if (view.approvalPopupAction.textContent) {
+      view.approvalPopupChat.textContent = "";
+      view.approvalPopupAction.textContent = "";
+      view.approvalPopupButtons.replaceChildren();
+      showMessage(view.approvalPopupFeedback);
+    }
+    return;
+  }
+  if (popupApproval !== item.id) {
+    popupApproval = item.id;
+    view.approvalPopupAction.textContent = item.action;
+    view.approvalPopupAction.scrollTop = 0;
+    view.approvalPopupButtons.replaceChildren(...approvalButtons(item.id));
+    showMessage(view.approvalPopupFeedback);
+    view.approvalAnnouncement.textContent = "Approval requested. Review the popup or open Approvals.";
+  }
+  view.approvalPopupChat.textContent = [titleFor(item.sessionId), approvalExpiry(item)].filter(Boolean).join(" · ");
+  for (const button of view.approvalPopupButtons.children) button.disabled = acting.has(item.id);
+}
+
+function dismissApprovalPopup() {
+  if (!popupApproval) return;
+  dismissedApprovals.add(popupApproval);
+  popupApproval = null;
+  saveDismissedApprovals();
+  renderApprovalPopup();
+  (view.approvalPopup.hidden ? view.approvals : view.dismissApproval).focus();
+}
+
+function openApprovals() {
+  toggleMenu(false);
+  showMessage(view.approvalFeedback);
+  if (!view.approvalDialog.open) view.approvalDialog.showModal();
+  renderApprovalPopup();
+  scheduleRefresh(0);
+}
+
 async function answerApproval(id, decision) {
   if (acting.has(id)) return;
   acting.add(id);
   renderApprovals();
-  showMessage(view.approvalFeedback);
+  const inDialog = view.approvalDialog.open;
+  const feedback = inDialog ? view.approvalFeedback : view.approvalPopupFeedback;
+  showMessage(feedback);
   const expected = generation;
   try {
     await api(`/api/approvals/${id}/decision`, { method: "POST", data: { decision } });
     if (expected !== generation) return;
     workspaceRequest++;
     savedApprovals = savedApprovals.filter((item) => item.id !== id);
-    showMessage(view.approvalFeedback, decision === "approve" ? "Approved." : "Rejected.");
+    const message = decision === "approve" ? "Approved." : "Rejected.";
+    if (inDialog) showMessage(feedback, message);
+    else view.approvalAnnouncement.textContent = message;
   } catch (error) {
     if (expected !== generation) return;
     if (error.status === 404 || error.status === 409) {
       workspaceRequest++;
       savedApprovals = savedApprovals.filter((item) => item.id !== id);
-      showMessage(view.approvalFeedback, "This request has already been handled or expired.");
+      const message = "This request has already been handled or expired.";
+      if (inDialog) showMessage(feedback, message);
+      else view.approvalAnnouncement.textContent = message;
     } else {
       failed(error, "Couldn’t confirm the decision. Check whether the request is still pending.", expected,
-        view.approvalFeedback);
+        inDialog || popupApproval === id ? feedback : view.workspaceStatus);
     }
   } finally {
     if (expected === generation) {
@@ -410,6 +1146,7 @@ async function refresh() {
   try {
     const work = [refreshWorkspace(expected)];
     if (Date.now() - lastSessionRefresh > 12000) work.push(refreshSidebar(expected));
+    if (commandCatalog === null) work.push(refreshCommands(expected));
     await Promise.all(work);
     if (expected === generation && view.workspaceStatus.dataset.source === "poll") setWorkspaceStatus("");
   } catch (error) {
@@ -428,6 +1165,13 @@ async function refresh() {
       scheduleRefresh();
     }
   }
+}
+
+async function refreshCommands(expected) {
+  const catalog = await api("/api/workspace/commands");
+  if (expected !== generation) return;
+  commandCatalog = catalog;
+  renderCommandPicker();
 }
 
 function requestRefresh() {
@@ -463,23 +1207,203 @@ function chooseChat(id) {
   else changeChat(id);
 }
 
+function postMessage(sessionId, message) {
+  return api(`/api/sessions/${sessionId}/messages`, {
+    method: "POST",
+    data: { message, localThinking: view.localThinking.checked },
+  });
+}
+
+function openCommandDialog(result) {
+  const help = result.action === "HELP";
+  view.commandTitle.textContent = help ? "Slash commands" : "Saved chats";
+  const items = help ? (commandCatalog || []).map(commandRow) : result.sessions.map((session) => {
+    const firstLine = session.firstMessage.trim().split(/\r?\n/, 1)[0] || "New chat";
+    const button = make("button", "command-row history-row");
+    button.type = "button";
+    const date = new Date(session.updatedAt);
+    const dateLabel = Number.isFinite(date.getTime()) ? ` · ${dateFormat.format(date)} ${timeFormat.format(date)}` : "";
+    button.append(make("strong", "", firstLine), make("span", "", session.id + dateLabel));
+    button.addEventListener("click", () => {
+      view.commandDialog.close();
+      chooseChat(session.id);
+    });
+    return button;
+  });
+  if (!items.length) items.push(make("p", "command-empty", help ? "No commands available." : "No saved chats yet."));
+  view.commandContent.replaceChildren(...items);
+  view.commandDialog.showModal();
+}
+
+function stopSpeaking() {
+  if (speakReplies) window.speechSynthesis.cancel();
+}
+
+function toggleSpeaking() {
+  if (!window.speechSynthesis || typeof SpeechSynthesisUtterance !== "function") {
+    setWorkspaceStatus("Read-aloud is unavailable in this browser.", true);
+    return;
+  }
+  stopSpeaking();
+  speakReplies = !speakReplies;
+  setWorkspaceStatus(`Browser read-aloud is ${speakReplies ? "on" : "off"}.`);
+}
+
+function discardVoiceCapture() {
+  const capture = voiceCapture;
+  voiceCapture = null;
+  if (capture?.recorder?.state === "recording") capture.recorder.stop();
+  capture?.stream?.getTracks().forEach((track) => track.stop());
+}
+
+async function transcribeVoice(capture) {
+  capture.stream.getTracks().forEach((track) => track.stop());
+  if (voiceCapture !== capture) return;
+  updateComposer();
+  const audio = new Blob(capture.chunks, { type: capture.recorder.mimeType || capture.format });
+  if (!audio.size || audio.size > recordingLimit) {
+    discardVoiceCapture();
+    updateComposer();
+    setWorkspaceStatus(audio.size ? "The recording is too large. Try a shorter message." : "No audio was recorded.", true);
+    return;
+  }
+  setWorkspaceStatus("Transcribing…");
+  try {
+    const { text } = await api("/api/workspace/voice", { method: "POST", body: audio, timeoutMs: 60000 });
+    if (voiceCapture !== capture) return;
+    if (!text?.trim()) {
+      setWorkspaceStatus("No speech detected.");
+      return;
+    }
+    await postMessage(capture.sessionId, text);
+    if (voiceCapture === capture) setWorkspaceStatus("");
+  } catch (error) {
+    if (voiceCapture === capture) {
+      failed(error, "Couldn’t transcribe or send the recording.", capture.generation);
+    }
+  } finally {
+    if (voiceCapture === capture) {
+      discardVoiceCapture();
+      updateComposer();
+      requestRefresh();
+    }
+  }
+}
+
+async function startListening(sessionId) {
+  if (!connected || sessionId !== selected || voiceCapture) return;
+  closeCommandPicker();
+  const format = typeof MediaRecorder === "function"
+    ? recordingFormats.find((type) => MediaRecorder.isTypeSupported(type)) : null;
+  if (!navigator.mediaDevices?.getUserMedia || !format) {
+    setWorkspaceStatus("Microphone recording is unavailable in this browser. Open ModelFlow over HTTPS.", true);
+    return;
+  }
+  const capture = { sessionId, generation, format, bytes: 0, chunks: [] };
+  voiceCapture = capture;
+  updateComposer();
+  setWorkspaceStatus("Requesting microphone access…");
+  try {
+    capture.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (voiceCapture !== capture) {
+      capture.stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    capture.recorder = new MediaRecorder(capture.stream, { mimeType: format });
+    capture.recorder.addEventListener("dataavailable", (event) => {
+      capture.chunks.push(event.data);
+      capture.bytes += event.data.size;
+      if (capture.bytes >= recordingLimit && capture.recorder.state === "recording") capture.recorder.stop();
+    });
+    capture.recorder.addEventListener("stop", () => transcribeVoice(capture), { once: true });
+    capture.recorder.addEventListener("error", () => {
+      if (voiceCapture !== capture) return;
+      discardVoiceCapture();
+      updateComposer();
+      setWorkspaceStatus("Microphone recording couldn’t continue.", true);
+    }, { once: true });
+    capture.recorder.start(1000);
+    updateComposer();
+    setWorkspaceStatus("Recording… press Enter or tap Stop recording.");
+    view.stopRecording.focus();
+  } catch (error) {
+    if (voiceCapture !== capture) return;
+    discardVoiceCapture();
+    updateComposer();
+    setWorkspaceStatus(error.name === "NotAllowedError"
+      ? "Allow microphone access to record a voice message." : "Couldn’t start microphone recording.", true);
+  }
+}
+
+async function runCommand(result, sessionId) {
+  switch (result.action) {
+    case "MESSAGE":
+      setWorkspaceStatus(result.message);
+      break;
+    case "SESSION":
+      workspaceRequest++;
+      selectChat(result.sessionId, true);
+      view.message.focus();
+      break;
+    case "HISTORY":
+    case "HELP":
+      openCommandDialog(result);
+      break;
+    case "USAGE":
+    case "USAGE_ALL":
+      openUsage(result.action === "USAGE" ? "chat" : "all");
+      break;
+    case "DIFF": {
+      const latest = [...view.transcript.querySelectorAll(".diff-card")].at(-1);
+      if (latest) {
+        latest.open = true;
+        latest.querySelector("summary").focus();
+        latest.scrollIntoView({ block: "nearest" });
+      } else {
+        setWorkspaceStatus("No file changes in this chat.");
+      }
+      break;
+    }
+    case "LISTEN":
+      if (selected === sessionId) startListening(sessionId);
+      break;
+    case "SPEAK":
+      toggleSpeaking();
+      break;
+    case "EXIT":
+      await signOut();
+      break;
+  }
+}
+
 async function sendMessage(event) {
   event.preventDefault();
-  if (sending || changingSession || !selected) return;
+  if (view.send.disabled) return;
   const text = view.message.value.trim();
   if (!text) return;
+  const command = text.startsWith("/");
   const expected = generation;
   const sessionId = selected;
   sending = true;
+  closeCommandPicker();
   updateComposer();
   setWorkspaceStatus("");
   try {
-    await api(`/api/sessions/${sessionId}/messages`, { method: "POST", data: { message: text } });
+    const result = command ? await api("/api/workspace/commands", {
+      method: "POST",
+      data: { command: text, sessionId, localThinking: view.localThinking.checked },
+    }) : await postMessage(sessionId, text);
     if (expected !== generation) return;
+    if (result?.action === "ERROR") {
+      setWorkspaceStatus(result.message, true);
+      return;
+    }
     if (selected === sessionId && view.message.value.trim() === text) view.message.value = "";
     if (drafts.get(sessionId)?.trim() === text) drafts.delete(sessionId);
+    if (command) await runCommand(result, sessionId);
   } catch (error) {
-    failed(error, "Couldn’t confirm the send. Check the conversation before sending again.", expected);
+    failed(error, command ? "Couldn’t confirm that the command ran."
+      : "Couldn’t confirm the send. Check the conversation before sending again.", expected);
   } finally {
     sending = false;
     updateComposer();
@@ -488,15 +1412,20 @@ async function sendMessage(event) {
 }
 
 async function stopRun() {
-  if (!currentRun || stopping) return;
+  const id = currentRun;
+  if (!id || stoppingRun === id) return;
   const expected = generation;
-  stopping = view.stop.disabled = true;
+  stoppingRun = id;
+  renderStop();
   try {
-    await api(`/api/runs/${currentRun}/cancel`, { method: "POST" });
+    await api(`/api/runs/${id}/cancel`, { method: "POST" });
   } catch (error) {
-    if (error.status !== 409) failed(error, "Couldn’t stop the request.", expected);
+    if (error.status !== 409 && error.status !== 404 && expected === generation) {
+      if (stoppingRun === id) stoppingRun = null;
+      failed(error, "Couldn’t stop the request.", expected);
+      renderStop();
+    }
   } finally {
-    stopping = view.stop.disabled = false;
     if (expected === generation) scheduleRefresh(0);
   }
 }
@@ -522,7 +1451,7 @@ view.pair.addEventListener("submit", async (event) => {
   }
 });
 
-view.signOut.addEventListener("click", async () => {
+async function signOut() {
   const expected = generation;
   try {
     await api("/api/auth/session", { method: "DELETE" });
@@ -534,16 +1463,72 @@ view.signOut.addEventListener("click", async () => {
   } catch (error) {
     failed(error, "Couldn’t sign out. Try again when ModelFlow is reachable.", expected);
   }
+}
+view.menuToggle.addEventListener("click", () => toggleMenu(view.menu.hidden, true));
+view.signOut.addEventListener("click", () => {
+  toggleMenu(false, true);
+  signOut();
 });
-view.chats.addEventListener("click", () => toggleChats(view.workspace.dataset.chats !== "true"));
+view.chats.addEventListener("click", () => {
+  toggleMenu(false);
+  toggleChats(true);
+  (view.sessionList.querySelector('[aria-current="true"]') || view.newChat).focus();
+});
+view.backToChat.addEventListener("click", () => {
+  toggleChats(false);
+  view.title.focus();
+});
 view.newChat.addEventListener("click", () => changeChat());
 view.composer.addEventListener("submit", sendMessage);
-view.stop.addEventListener("click", stopRun);
-view.approvals.addEventListener("click", () => {
-  showMessage(view.approvalFeedback);
-  view.approvalDialog.showModal();
-  scheduleRefresh(0);
+view.message.addEventListener("input", () => {
+  commandsDismissed = false;
+  renderCommandPicker();
 });
+view.message.addEventListener("keydown", handleComposerKey);
+view.startRecording.addEventListener("click", () => startListening(selected));
+view.stopRecording.addEventListener("click", () => {
+  if (voiceCapture?.recorder?.state === "recording") {
+    voiceCapture.recorder.stop();
+    view.message.focus();
+  }
+});
+document.addEventListener("pointerdown", (event) => {
+  if (!view.commandPicker.hidden && !view.composer.contains(event.target)) closeCommandPicker();
+  if (!view.modelOptions.hidden && !view.modelControl.contains(event.target)) setModelOptions(false);
+  if (!view.menu.hidden && !view.menu.contains(event.target) && !view.menuToggle.contains(event.target)) {
+    toggleMenu(false);
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !event.defaultPrevented && !view.menu.hidden) {
+    event.preventDefault();
+    toggleMenu(false, true);
+  }
+});
+window.addEventListener("pagehide", () => {
+  discardVoiceCapture();
+  stopSpeaking();
+  updateComposer();
+});
+view.localThinking.addEventListener("change", () => { localThinking = view.localThinking.checked; });
+view.modelPicker.addEventListener("click", () => setModelOptions(view.modelOptions.hidden));
+view.modelControl.addEventListener("keydown", handleModelKeys);
+view.modelOptions.addEventListener("click", (event) => {
+  const option = event.target.closest("[data-model]");
+  if (option) selectModel(option.dataset.model || null);
+});
+view.stop.addEventListener("click", stopRun);
+view.usage.addEventListener("click", () => openUsage());
+view.usageChat.addEventListener("click", () => openUsage("chat"));
+view.usageAll.addEventListener("click", () => openUsage("all"));
+view.usageRefresh.addEventListener("click", () => refreshUsage());
+view.approvals.addEventListener("click", openApprovals);
+view.menuApprovals.addEventListener("click", openApprovals);
+view.approvalDialog.addEventListener("close", () => {
+  renderApprovalPopup();
+  if (connected && document.activeElement === document.body) view.approvals.focus();
+});
+view.dismissApproval.addEventListener("click", dismissApprovalPopup);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     events?.close();

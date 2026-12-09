@@ -31,7 +31,6 @@ import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.ai.model.tool.ToolCallingChatOptions;
-import org.springframework.ai.tool.ToolCallback;
 
 import com.chatbot.cli.ConsoleInput;
 import com.chatbot.cli.TerminalChat;
@@ -42,6 +41,7 @@ import com.chatbot.tools.DateTimeTools;
 import com.chatbot.tools.PathGuard;
 import com.chatbot.tools.FileTools;
 import com.chatbot.tools.SystemTools;
+import com.chatbot.tools.ToolCatalog;
 import com.chatbot.tools.WebSearchTools;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -75,7 +75,7 @@ class SessionHistoryTest {
 		assertTrue(terminalText.contains("• mock-fast  ·  150 in / 30 out / 180 tokens"), terminalText);
 		assertTrue(terminalText.contains("• mock-local  ·  100 in / 20 out / 120 tokens"), terminalText);
 		assertTrue(terminalText.contains("No requests in this session yet."), terminalText);
-		assertEquals(List.of("Follow-up"), prompts.get(1));
+		assertEquals(List.of("First topic", "Saved answer", "Follow-up"), prompts.get(1));
 		assertEquals(List.of("Fresh topic"), prompts.get(2));
 		assertEquals(2, reopenedArchive.list().size());
 		assertEquals(List.of("First topic", "Follow-up"),
@@ -186,7 +186,7 @@ class SessionHistoryTest {
 	}
 
 	@Test
-	void localPromptKeepsRecentCompleteTurnsAndTheArchiveKeepsAllTurns() throws IOException {
+	void localPromptKeepsOlderTurnsBeyondThePreviousHistoryBudget() throws IOException {
 		SessionHistory archive = new SessionHistory(directory.toString());
 		UUID id = UUID.randomUUID();
 		SessionHistory.Turn old = new SessionHistory.Turn("Old topic", "あ".repeat(2_000), ModelType.LOCAL);
@@ -198,8 +198,23 @@ class SessionHistoryTest {
 		chat.resumeSession(id.toString());
 		assertNull(chat.chat("Follow-up", model -> {}, text -> {}, text -> {}).historyWarning());
 
-		assertEquals(List.of("Recent topic", "Recent answer", "Follow-up"), prompts.getFirst());
+		assertEquals(List.of(old.user(), old.assistant(), recent.user(), recent.assistant(), "Follow-up"), prompts.getFirst());
 		assertEquals(List.of(old, recent), archive.load(id.toString()).turns().subList(0, 2));
+	}
+
+	@Test
+	void terminalPrivacyHandlesOneOffAndCompletedExchanges() throws IOException {
+		SessionHistory archive = new SessionHistory(directory.toString());
+		List<List<String>> prompts = new ArrayList<>();
+		ChatService chat = chatService(archive, prompts);
+		String output = runTerminal(chat, "/privacy\nShared topic\n/privacy One-off topic\n/fast\nFollow-up\n/privacy\nCheck\n/exit\n");
+
+		assertTrue(output.contains("No completed exchange yet"), output);
+		assertTrue(output.contains("Latest exchange excluded from future session context."), output);
+		assertEquals(List.of(List.of("Shared topic"), List.of("Shared topic", "Saved answer", "One-off topic"),
+				List.of("Shared topic", "Saved answer", "Follow-up"), List.of("Shared topic", "Saved answer", "Check")), prompts);
+		assertEquals(List.of(false, true, true, false),
+				archive.load(chat.activeSessionId().toString()).turns().stream().map(SessionHistory.Turn::privateContext).toList());
 	}
 
 	@Test
@@ -211,22 +226,59 @@ class SessionHistoryTest {
 			throw new AssertionError("The fallback must not replay the file action");
 		});
 		ChatClient cloud = client(prompt -> {
-			if (prompt.getInstructions().stream().anyMatch(ToolResponseMessage.class::isInstance)) {
+			if (!toolNames(prompt).contains("createFile")) {
+				return toolCall("load", "load_tools", "{\"toolNames\":[\"createFile\"]}");
+			}
+			if (prompt.getInstructions().getLast() instanceof ToolResponseMessage result
+					&& result.getResponses().getFirst().name().equals("createFile")) {
 				return Flux.error(new IllegalStateException("Simulated provider failure after creating a file"));
 			}
-			AssistantMessage action = AssistantMessage.builder()
-					.toolCalls(List.of(new AssistantMessage.ToolCall("call-1", "function", "createFile", arguments)))
-					.build();
-			return Flux.just(new ChatResponse(List.of(new Generation(action))));
+			return toolCall("call-1", "createFile", arguments);
 		});
 
 		ChatService chat = chatService(archive, local, cloud);
 		chat.setForcedModel(ModelType.CLOUD_FAST);
 		List<ModelType> routes = new ArrayList<>();
+		List<FileChange> shownChanges = new ArrayList<>();
+		ChatControl control = new ChatControl();
+		control.onFileChange(change -> {
+			shownChanges.add(change);
+			return true;
+		});
 		assertThrows(IllegalStateException.class,
-				() -> chat.chat("Create a file", routes::add, text -> {}, text -> {}));
+				() -> chat.chat("Create a file", routes::add, text -> {}, text -> {}, null, control));
 		assertEquals(List.of(ModelType.CLOUD_FAST), routes);
 		assertEquals("changed", Files.readString(file));
+		assertEquals(1, shownChanges.size());
+		assertEquals(List.of("+changed", "\\ No newline at end of file"), shownChanges.getFirst().hunks().getFirst().lines());
+		String details = runTerminal(chat, "/diff\n/exit\n");
+		assertTrue(details.contains("Created  " + file.toRealPath() + "  +1  −0"), details);
+		assertTrue(details.contains("@@ -0,0 +1,1 @@"), details);
+		assertTrue(details.contains("1  +changed"), details);
+	}
+
+	@Test
+	void plainTerminalPrintsThePatchBeforeTheReplyWithoutADiffCommand() throws Exception {
+		SessionHistory archive = new SessionHistory(directory.toString());
+		Path file = directory.resolve("created.txt");
+		String arguments = new ObjectMapper().writeValueAsString(Map.of("path", file.toString(), "content", "new line"));
+		ChatClient local = client(prompt -> {
+			if (!toolNames(prompt).contains("createFile")) {
+				return toolCall("load", "load_tools", "{\"toolNames\":[\"createFile\"]}");
+			}
+			if (prompt.getInstructions().getLast() instanceof ToolResponseMessage result
+					&& result.getResponses().getFirst().name().equals("createFile")) {
+				return Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage("Finished writing.")))));
+			}
+			return toolCall("create", "createFile", arguments);
+		});
+		ChatService chat = chatService(archive, local, null);
+		chat.setForcedModel(ModelType.LOCAL);
+
+		String output = runTerminal(chat, "Write a file\n/exit\n");
+		assertTrue(output.contains("Created  " + file.toRealPath() + "  +1  −0"), output);
+		assertTrue(output.contains("1  +new line"), output);
+		assertTrue(output.indexOf("+new line") < output.indexOf("Finished writing."), output);
 	}
 
 	@Test
@@ -236,7 +288,13 @@ class SessionHistoryTest {
 				new ChatResponse(List.of(new Generation(new AssistantMessage("Local answer")))),
 				usageChunk("mock-local", 60, 12)));
 		ChatClient cloud = client(prompt -> {
-			tool(prompt, "getSystemInfo").call("{}");
+			if (!toolNames(prompt).contains("getSystemInfo")) {
+				return toolCall("load", "load_tools", "{\"toolNames\":[\"getSystemInfo\"]}");
+			}
+			if (prompt.getInstructions().getLast() instanceof ToolResponseMessage result
+					&& result.getResponses().getFirst().name().equals("load_tools")) {
+				return toolCall("system", "getSystemInfo", "{}");
+			}
 			return Flux.concat(Flux.just(usageChunk("mock-fast", 25, 3)),
 					Flux.error(new IllegalStateException("Simulated provider failure")));
 		});
@@ -272,17 +330,22 @@ class SessionHistoryTest {
 	}
 
 	private ChatService chatService(SessionHistory archive, ChatClient local, ChatClient cloud) {
-		MemoryService memory = new MemoryService(null, null, directory.resolve("memory.md").toString(), 0.5, false);
+		MemoryService memory = new MemoryService(directory.resolve("memory.md").toString(), false);
 		ModelRouter router = new ModelRouter(null, 0.41, 0.56, new RouterProperties());
 		PathGuard guard = new PathGuard(directory.toString());
-		return new ChatService(local, cloud, null, router, memory, archive, new DateTimeTools(),
-				new FileTools(guard, null, ""), new SystemTools(guard, null), new WebSearchTools(""));
+		return new ChatService(local, cloud, null, router, memory, archive, new ToolCatalog(new DateTimeTools(),
+				new FileTools(guard, null, ""), new SystemTools(guard, null), new WebSearchTools(""), List.of()));
 	}
 
-	private static ToolCallback tool(Prompt prompt, String name) {
+	private static List<String> toolNames(Prompt prompt) {
 		ToolCallingChatOptions options = (ToolCallingChatOptions) prompt.getOptions();
-		return options.getToolCallbacks().stream().filter(tool -> tool.getToolDefinition().name().equals(name))
-				.findFirst().orElseThrow();
+		return options.getToolCallbacks().stream().map(tool -> tool.getToolDefinition().name()).toList();
+	}
+
+	private static Flux<ChatResponse> toolCall(String id, String name, String arguments) {
+		var action = AssistantMessage.builder()
+				.toolCalls(List.of(new AssistantMessage.ToolCall(id, "function", name, arguments))).build();
+		return Flux.just(new ChatResponse(List.of(new Generation(action))));
 	}
 
 	private static ChatResponse usageChunk(String model, int input, int output) {

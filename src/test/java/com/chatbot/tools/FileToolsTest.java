@@ -59,6 +59,33 @@ class FileToolsTest {
 	}
 
 	@Test
+	void editsAndAppendsWithTheFilesExistingLineEndings() throws Exception {
+		Path file = Files.writeString(root.resolve("example.cpp"), "first\r\nsecond\r\nlast");
+		FileTools tools = tools("");
+
+		assertTrue(tools.editFile(file.toString(), "first\nsecond", "first\ninserted\nsecond").startsWith("Edited"));
+		assertTrue(tools.appendToFile(file.toString(), "more\ncode\n").startsWith("Appended"));
+		assertEquals("first\r\ninserted\r\nsecond\r\nlast\r\nmore\r\ncode\r\n", Files.readString(file));
+	}
+
+	@Test
+	void wholeFileReplacementRequiresApprovalAndRejectsAStaleEdit() throws Exception {
+		Path file = Files.writeString(root.resolve("example.cpp"), "old\n").toRealPath();
+		assertTrue(tools("n\n").replaceFile(file.toString(), "fresh\n").startsWith("Cancelled"));
+		assertEquals("old\n", Files.readString(file));
+		ActionConfirmer confirmer = mock(ActionConfirmer.class);
+		when(confirmer.confirm("Overwrite existing file " + file + "?")).thenAnswer(invocation -> {
+			Files.writeString(file, "other editor\n");
+			return true;
+		});
+		FileTools editing = new FileTools(new PathGuard(root.toString()), confirmer, "");
+		assertTrue(editing.replaceFile(file.toString(), "fresh\n").contains("File changed"));
+		assertEquals("other editor\n", Files.readString(file));
+		assertTrue(tools("y\n").replaceFile(file.toString(), "fresh\n").startsWith("Overwrote"));
+		assertEquals("fresh\n", Files.readString(file));
+	}
+
+	@Test
 	void refusesPathsOutsideTheAllowedFolder() throws Exception {
 		FileTools tools = tools("");
 

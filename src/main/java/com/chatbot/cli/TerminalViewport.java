@@ -4,9 +4,11 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import org.jline.terminal.Terminal;
@@ -33,6 +35,7 @@ final class TerminalViewport {
 	private List<AttributedString> displayedRows = List.of();
 	private Frame displayedFrame;
 	private TerminalSelection selection;
+	private TranscriptLine pressedButton;
 	private String copyNotice = "";
 
 	static boolean isSupported(Terminal terminal) {
@@ -53,24 +56,27 @@ final class TerminalViewport {
 		String[] lines = text.replace("\r", "").split("\n", -1);
 		int count = text.endsWith("\n") ? lines.length - 1 : lines.length;
 		for (int index = 0; index < count; index++) {
-			AttributedString textLine = AttributedString.fromAnsi(lines[index]);
-			TranscriptLine line = appendWrapped(textLine);
-			if (scrollOffset > 0) {
-				scrollOffset += line.rows().size();
-			}
-			if (transcript.size() > MAX_TRANSCRIPT_LINES) {
-				transcriptRowCount -= transcript.removeFirst().rows().size();
-			}
+			appendBlock(new TranscriptLine(AttributedString.fromAnsi(lines[index]), null));
 		}
 		scrollOffset = Math.min(scrollOffset, oldestPage());
 	}
 
-	private TranscriptLine appendWrapped(AttributedString text) {
-		List<AttributedString> rows = text.columnSplitLength(transcriptWidth);
-		TranscriptLine line = new TranscriptLine(text, rows);
+	void appendDiff(TerminalDiff diff) {
+		appendBlock(new TranscriptLine(diff.summary(), null));
+		appendBlock(new TranscriptLine(null, diff));
+		scrollOffset = Math.min(scrollOffset, oldestPage());
+	}
+
+	private void appendBlock(TranscriptLine line) {
+		line.reflow(transcriptWidth);
 		transcript.addLast(line);
-		transcriptRowCount += rows.size();
-		return line;
+		transcriptRowCount += line.rows.size();
+		if (scrollOffset > 0) {
+			scrollOffset += line.rows.size();
+		}
+		if (transcript.size() > MAX_TRANSCRIPT_LINES) {
+			transcriptRowCount -= transcript.removeFirst().rows.size();
+		}
 	}
 
 	private void reflowTranscript(int width) {
@@ -79,9 +85,9 @@ final class TerminalViewport {
 		}
 		transcriptWidth = width;
 		transcriptRowCount = 0;
-		int count = transcript.size();
-		for (int index = 0; index < count; index++) {
-			appendWrapped(transcript.removeFirst().text());
+		for (TranscriptLine line : transcript) {
+			line.reflow(width);
+			transcriptRowCount += line.rows.size();
 		}
 	}
 
@@ -102,6 +108,14 @@ final class TerminalViewport {
 		scrollOffset = 0;
 	}
 
+	void resetTranscript() {
+		transcript.clear();
+		transcriptRowCount = 0;
+		followLatest();
+		copyNotice = "";
+		clearDisplay();
+	}
+
 	void clearDisplay() {
 		cancelSelection();
 		displayedFrame = null;
@@ -112,12 +126,14 @@ final class TerminalViewport {
 	void startSelection(int column, int row) {
 		if (displayedFrame != null) {
 			selection = new TerminalSelection(displayedFrame, column, row);
+			pressedButton = buttonAt(column, row);
 		}
 	}
 
 	void extendSelection(int column, int row) {
 		if (selection != null) {
 			selection.extend(column, row);
+			pressedButton = null;
 		}
 	}
 
@@ -126,6 +142,13 @@ final class TerminalViewport {
 			return "";
 		}
 		selection.extend(column, row);
+		TranscriptLine button = pressedButton;
+		boolean clicked = button != null && button == buttonAt(column, row);
+		if (clicked) {
+			cancelSelection();
+			toggleDiff(button, row);
+			return "";
+		}
 		String text = selection.text();
 		cancelSelection();
 		return text;
@@ -133,6 +156,45 @@ final class TerminalViewport {
 
 	void cancelSelection() {
 		selection = null;
+		pressedButton = null;
+	}
+
+	private TranscriptLine buttonAt(int column, int row) {
+		TranscriptLine button = displayedFrame.buttons().get(row);
+		if (button == null) {
+			return null;
+		}
+		AttributedString label = displayedFrame.rows().get(row);
+		return column >= label.toString().indexOf('[') && column < label.columnLength() ? button : null;
+	}
+
+	boolean toggleVisibleDiff() {
+		if (displayedFrame == null || displayedFrame.buttons().isEmpty()) {
+			return false;
+		}
+		int row = Collections.max(displayedFrame.buttons().keySet());
+		cancelSelection();
+		toggleDiff(displayedFrame.buttons().get(row), row);
+		return true;
+	}
+
+	private void toggleDiff(TranscriptLine line, int row) {
+		int laterRows = 0;
+		for (Iterator<TranscriptLine> reverse = transcript.descendingIterator(); reverse.hasNext();) {
+			TranscriptLine block = reverse.next();
+			if (block == line) {
+				int previousRows = line.rows.size();
+				line.open = !line.open;
+				line.reflow(transcriptWidth);
+				transcriptRowCount += line.rows.size() - previousRows;
+				// Anchor to this button even if more output arrived while the pointer was down.
+				int rowsBelow = Math.max(visibleTranscriptRows - row - 1,
+						Math.min(line.rows.size() - 1, visibleTranscriptRows / 2));
+				scrollOffset = Math.clamp(laterRows + line.rows.size() - 1 - rowsBelow, 0, oldestPage());
+				return;
+			}
+			laterRows += block.rows.size();
+		}
 	}
 
 	void setCopyNotice(String notice) {
@@ -162,6 +224,18 @@ final class TerminalViewport {
 		if (frame.noticeRow() >= 0 && !copyNotice.isEmpty()) {
 			rows = new ArrayList<>(rows);
 			rows.set(frame.noticeRow(), formatCopyNotice(width));
+		}
+		if (!frame.fills().isEmpty()) {
+			rows = new ArrayList<>(rows);
+			int screenWidth = Math.max(1, width - 1);
+			for (var fill : frame.fills().entrySet()) {
+				AttributedString line = rows.get(fill.getKey());
+				int padding = screenWidth - line.columnLength();
+				if (padding > 0) {
+					rows.set(fill.getKey(), new AttributedStringBuilder().append(line).style(fill.getValue())
+							.append(" ".repeat(padding)).toAttributedString());
+				}
+			}
 		}
 		// Use absolute coordinates so a terminal's wrap mode cannot shift the composer during a resize.
 		for (int row = 0; row < rows.size(); row++) {
@@ -208,9 +282,17 @@ final class TerminalViewport {
 		visibleTranscriptRows = Math.max(1, transcriptRows);
 		scrollOffset = Math.min(scrollOffset, oldestPage());
 		Set<Integer> continuedRows = new HashSet<>();
+		Map<Integer, TranscriptLine> buttons = new HashMap<>();
+		Map<Integer, AttributedStyle> fills = new HashMap<>();
 		for (HistoryRow row : historyRows(transcriptRows)) {
 			if (row.continues()) {
 				continuedRows.add(rows.size());
+			}
+			if (row.button() != null) {
+				buttons.put(rows.size(), row.button());
+			}
+			if (row.fill() != null) {
+				fills.put(rows.size(), row.fill());
 			}
 			rows.add(row.text());
 		}
@@ -242,7 +324,7 @@ final class TerminalViewport {
 			rows.add(AttributedString.EMPTY);
 		}
 		return new Frame(rows, height - composerRows + separatorRows + cursorRow - inputStart,
-				Math.min(screenWidth, margin + inset + cursorColumn), continuedRows, noticeRow);
+				Math.min(screenWidth, margin + inset + cursorColumn), continuedRows, noticeRow, buttons, fills);
 	}
 
 	private AttributedString formatCopyNotice(int width) {
@@ -269,11 +351,11 @@ final class TerminalViewport {
 		Iterator<TranscriptLine> reverse = transcript.descendingIterator();
 		int skip = scrollOffset;
 		while (visible.size() < limit && reverse.hasNext()) {
-			List<AttributedString> rows = reverse.next().rows();
+			List<HistoryRow> rows = reverse.next().rows;
 			int index = rows.size() - 1 - skip;
 			skip = Math.max(0, skip - rows.size());
 			for (; index >= 0 && visible.size() < limit; index--) {
-				visible.add(new HistoryRow(rows.get(index), index + 1 < rows.size()));
+				visible.add(rows.get(index));
 			}
 		}
 		Collections.reverse(visible);
@@ -284,17 +366,54 @@ final class TerminalViewport {
 		terminal.puts(Capability.exit_ca_mode);
 		// Leave the recent transcript in the shell's normal scrollback when the app exits.
 		for (TranscriptLine line : transcript) {
-			terminal.writer().println(line.text().toAnsi(terminal));
+			if (line.diff == null) {
+				terminal.writer().println(line.text.toAnsi(terminal));
+			} else if (line.open) {
+				for (var detail : line.diff.patch()) {
+					terminal.writer().println(detail.text().toAnsi(terminal));
+				}
+			}
 		}
 		terminal.flush();
 	}
 
-	private record TranscriptLine(AttributedString text, List<AttributedString> rows) {
+	private static final class TranscriptLine {
+		private final AttributedString text;
+		private final TerminalDiff diff;
+		private List<HistoryRow> rows;
+		private boolean open;
+
+		TranscriptLine(AttributedString text, TerminalDiff diff) {
+			this.text = text;
+			this.diff = diff;
+		}
+
+		void reflow(int width) {
+			rows = new ArrayList<>();
+			if (diff == null) {
+				wrapLine(text, width, null);
+				return;
+			}
+			rows.add(new HistoryRow(diff.button(open, width), false, this, null));
+			if (open) {
+				for (var detail : diff.patch()) {
+					wrapLine(detail.text(), width, detail.fill());
+				}
+			}
+		}
+
+		private void wrapLine(AttributedString line, int width, AttributedStyle fill) {
+			List<AttributedString> wrapped = line.columnSplitLength(width);
+			for (int index = 0; index < wrapped.size(); index++) {
+				rows.add(new HistoryRow(wrapped.get(index), index < wrapped.size() - 1, null, fill));
+			}
+		}
 	}
 
-	private record HistoryRow(AttributedString text, boolean continues) {
+	private record HistoryRow(AttributedString text, boolean continues, TranscriptLine button, AttributedStyle fill) {
 	}
 
-	record Frame(List<AttributedString> rows, int cursorRow, int cursorColumn, Set<Integer> continuedRows, int noticeRow) {
+	record Frame(List<AttributedString> rows, int cursorRow, int cursorColumn, Set<Integer> continuedRows, int noticeRow,
+			Map<Integer, TranscriptLine> buttons, Map<Integer, AttributedStyle> fills) {
 	}
 }

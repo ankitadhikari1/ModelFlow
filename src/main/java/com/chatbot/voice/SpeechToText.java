@@ -4,6 +4,7 @@ import java.nio.file.Path;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
 import org.springframework.ai.openai.OpenAiAudioTranscriptionModel;
 import org.springframework.ai.openai.OpenAiAudioTranscriptionOptions;
 import org.springframework.ai.audio.transcription.AudioTranscriptionPrompt;
@@ -27,12 +28,16 @@ public class SpeechToText {
 	}
 
 	public String transcribe(Path audioFile) {
+		return transcribe(new FileSystemResource(audioFile));
+	}
+
+	public String transcribe(Resource audio) {
 		OpenAiAudioTranscriptionOptions options = OpenAiAudioTranscriptionOptions.builder()
 				.model(transcriptionModel)
 				.language(language)
 				.build();
 
-		String text = model.call(new AudioTranscriptionPrompt(new FileSystemResource(audioFile), options))
+		String text = model.call(new AudioTranscriptionPrompt(audio, options))
 				.getResult()
 				.getOutput();
 
