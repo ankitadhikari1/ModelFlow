@@ -44,11 +44,74 @@ import reactor.core.publisher.Mono;
 class ProgressiveToolDiscoveryTest {
 
 	private static final Set<String> STARTING = Set.of("search_available_tools", "get_tool_details", "load_tools",
-			"findFiles", "readTextFile", "editFile", "appendToFile", "replaceFile");
+			"findFiles", "readTextFile", "createFile", "editFile", "appendToFile", "replaceFile");
 	private static final ObjectMapper JSON = new ObjectMapper();
 
 	@TempDir
 	Path directory;
+
+	@Test
+	void mistakenModelToolLookupReportsActiveTierThenARealEditRuns() throws Exception {
+		Path file = Files.writeString(directory.resolve("calculator.js"), "return a - b;");
+		String edit = JSON.writeValueAsString(Map.of("path", file.toString(), "oldText", "a - b", "newText", "a + b"));
+		AtomicInteger rounds = new AtomicInteger();
+		var chat = service(prompt -> switch (rounds.getAndIncrement()) {
+			case 0 -> calls(call("lookup", "load_tools", "{\"toolNames\":[\"cloud_model\"]}"));
+			case 1 -> {
+				assertTrue(results(prompt).getFirst().responseData().contains("already selected LOCAL"));
+				yield calls(call("edit", "editFile", edit));
+			}
+			default -> answer("Corrected addition.");
+		});
+		chat.chat("Fix the calculator", model -> {}, token -> {}, token -> {});
+		assertEquals("return a + b;", Files.readString(file));
+		assertEquals(3, rounds.get());
+	}
+
+	@Test
+	void createsThreeNewProjectFilesInOneToolRoundWithoutShellApproval() throws Exception {
+		Path project = directory.resolve("Project One");
+		String[] names = {"index.html", "style.css", "script.js"};
+		String[] bodies = {"<title>Calculator</title>", "body { margin: 0; }", "const sum = (a,b) => a+b;"};
+		ToolCall[] writes = new ToolCall[names.length];
+		for (int i = 0; i < names.length; i++) {
+			String args = JSON.writeValueAsString(Map.of("path", project.resolve(names[i]).toString(), "content", bodies[i]));
+			writes[i] = call("file" + i, i == 0 ? "replaceFile" : "createFile", args);
+		}
+		var service = service(prompt -> prompt.getInstructions().getLast() instanceof ToolResponseMessage
+				? answer("Created three files.") : calls(writes));
+		var result = service.chat("Build the project", model -> {}, token -> {}, token -> {});
+		assertEquals(3, result.fileChanges().size());
+		for (int i = 0; i < names.length; i++) assertEquals(bodies[i], Files.readString(project.resolve(names[i])));
+	}
+
+	@Test
+	void loadsAndExecutesDecimalArithmeticThroughTheCatalog() {
+		AtomicInteger rounds = new AtomicInteger();
+		var service = service(prompt -> switch (rounds.getAndIncrement()) {
+			case 0 -> calls(call("load", "load_tools", "{\"toolNames\":[\"calculate\"]}"));
+			case 1 -> calls(call("sum", "calculate", "{\"left\":\"0.1\",\"operation\":\"add\",\"right\":\"0.2\"}"));
+			default -> {
+				assertTrue(results(prompt).getLast().responseData().contains("0.3"));
+				yield answer("0.3");
+			}
+		});
+		assertEquals("0.3", service.chat("Add decimals", model -> {}, token -> {}, token -> {}).response());
+	}
+
+	@Test
+	void failedWriteFollowedByAPromiseDoesNotCompleteTheRun() throws Exception {
+		Path parent = Files.writeString(directory.resolve("occupied"), "original");
+		String input = JSON.writeValueAsString(Map.of("path", parent.resolve("index.html").toString(), "content", "page"));
+		ChatService service = service(prompt -> prompt.getInstructions().getLast() instanceof ToolResponseMessage
+				? answer("Let me create the file instead.") : calls(call("write", "createFile", input)));
+		assertThrows(IllegalStateException.class,
+				() -> service.chat("Create a page", model -> {}, token -> {}, token -> {}));
+		var run = service.sessionRuns(service.activeSessionId()).getFirst();
+		assertEquals(ChatRun.Status.FAILED, run.status());
+		assertEquals(ToolActivity.Status.FAILED, run.tools().getFirst().status());
+		assertEquals("original", Files.readString(parent));
+	}
 
 	@Test
 	void exactSearchStagesDateToolWithoutAnExtraLoadRound() {

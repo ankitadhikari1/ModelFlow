@@ -8,9 +8,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.stream.Stream;
 
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
@@ -29,6 +35,7 @@ public class SystemTools {
 	private final PathGuard guard;
 	private final ActionConfirmer confirmer;
 	private final String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+	private final ConcurrentHashMap<Long, Process> managed = new ConcurrentHashMap<>();
 
 	public SystemTools(PathGuard guard, ActionConfirmer confirmer) {
 		this.guard = guard;
@@ -120,13 +127,82 @@ public class SystemTools {
 			};
 			Exec result = run(shell, cwd, COMMAND_TIMEOUT);
 			if (result.timedOut()) {
-				return "The command timed out after 60 seconds. Output so far:\n" + result.output();
+				return "ERROR: The command timed out after 60 seconds. Output so far:\n" + result.output();
 			}
-			return "Exit code " + result.exitCode() + "\n" + result.output();
+			return (result.exitCode() == 0 ? "" : "ERROR: ") + "Exit code " + result.exitCode() + "\n" + result.output();
 		} catch (InterruptedException exception) {
 			Thread.currentThread().interrupt();
 			return "ERROR: command interrupted.";
 		} catch (Exception exception) {
+			return ToolText.error(exception);
+		}
+	}
+
+	@Tool(description = "Start a managed background program after approval. Returns a PID for stopProcess.")
+	public String startProcess(
+			@ToolParam(description = "Executable name from PATH or absolute executable path") String executable,
+			@ToolParam(description = "Individual command-line arguments", required = false) List<String> arguments,
+			@ToolParam(description = "Working folder. Defaults to the home folder.", required = false) String workingFolder) {
+		try {
+			if (ToolText.isBlank(executable)) {
+				return "ERROR: give an executable name or path.";
+			}
+			Path cwd = guard.check(ToolText.isBlank(workingFolder) ? "~" : workingFolder);
+			if (!Files.isDirectory(cwd)) {
+				return "ERROR: not a working directory: " + cwd;
+			}
+			Path program = Path.of(executable);
+			if (program.isAbsolute() || executable.contains("/") || executable.contains("\\")) {
+				executable = guard.check(cwd.resolve(program).toString()).toString();
+			}
+			var command = new ArrayList<String>();
+			command.add(executable);
+			if (arguments != null) {
+				command.addAll(arguments);
+			}
+			if (!confirmer.confirm("Start background program in " + cwd + ": " + command + "?")) {
+				return "Cancelled by the user. The program was not started.";
+			}
+			Process process = new ProcessBuilder(command).directory(cwd.toFile())
+					.redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+			try {
+				process.getOutputStream().close();
+			} catch (IOException exception) {
+				stopProcessTree(process);
+				throw exception;
+			}
+			long pid = process.pid();
+			managed.put(pid, process);
+			process.onExit().thenRun(() -> managed.remove(pid, process));
+			return "Started process " + pid + ".";
+		} catch (Exception exception) {
+			return ToolText.error(exception);
+		}
+	}
+
+	@Tool(description = "Stop a background process started by startProcess in this app instance, after approval.")
+	public String stopProcess(@ToolParam(description = "PID returned by startProcess") long pid) {
+		Process process = managed.get(pid);
+		if (process == null || !process.isAlive()) {
+			return "ERROR: no running managed process with PID " + pid + ".";
+		}
+		if (!confirmer.confirm("Stop process " + pid + " and its child processes?")) {
+			return "Cancelled by the user. The process was not stopped.";
+		}
+		try {
+			var children = process.descendants().toList();
+			children.reversed().forEach(ProcessHandle::destroy);
+			process.destroy();
+			var exits = Stream.concat(Stream.of(process.toHandle()), children.stream())
+					.map(ProcessHandle::onExit).toArray(CompletableFuture<?>[]::new);
+			CompletableFuture.allOf(exits).get(5, TimeUnit.SECONDS);
+			return "Stopped process " + pid + ".";
+		} catch (InterruptedException exception) {
+			Thread.currentThread().interrupt();
+			return "ERROR: stop request interrupted.";
+		} catch (TimeoutException exception) {
+			return "ERROR: some processes are still running after the stop request.";
+		} catch (ExecutionException exception) {
 			return ToolText.error(exception);
 		}
 	}
@@ -163,6 +239,11 @@ public class SystemTools {
 	/** Runs a process, collects its output and kills it if it runs past the timeout. */
 	static Exec run(List<String> command, Path cwd, Duration timeout)
 			throws IOException, InterruptedException {
+		return run(command, cwd, timeout, new byte[0]);
+	}
+
+	static Exec run(List<String> command, Path cwd, Duration timeout, byte[] input)
+			throws IOException, InterruptedException {
 		ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
 		if (cwd != null) {
 			builder.directory(cwd.toFile());
@@ -171,7 +252,9 @@ public class SystemTools {
 		CommandOutput output = new CommandOutput();
 		Thread reader = Thread.startVirtualThread(() -> output.drain(process.getInputStream()));
 		try {
-			process.getOutputStream().close();
+			try (var stdin = process.getOutputStream()) {
+				stdin.write(input);
+			}
 			boolean finished = process.waitFor(timeout.toNanos(), TimeUnit.NANOSECONDS);
 			if (!finished) {
 				stopProcessTree(process);

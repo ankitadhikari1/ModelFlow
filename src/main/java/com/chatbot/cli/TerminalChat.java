@@ -610,7 +610,9 @@ public class TerminalChat implements CommandLineRunner {
 			return;
 		}
 		console.println(diff.summary().toAnsi());
-		diff.patch().forEach(line -> console.println(line.text().toAnsi()));
+		if (expanded) {
+			diff.patch().forEach(line -> console.println(line.text().toAnsi()));
+		}
 	}
 
 	private void printBrowserAnswer(String text) {
@@ -974,6 +976,8 @@ public class TerminalChat implements CommandLineRunner {
 
 		private final long startedAt = System.nanoTime();
 		private final Map<Integer, String> pendingTools = new LinkedHashMap<>();
+		private final TerminalToolCalls toolCalls = new TerminalToolCalls();
+		private int plainToolCount;
 		private BlockWriter thinking;
 		private MarkdownWriter answer;
 
@@ -1052,6 +1056,7 @@ public class TerminalChat implements CommandLineRunner {
 			closeThinking();
 			closeAnswerBlock();
 
+			printPlainToolCount();
 			String footer = RAIL_INDENT + dim + "✓ Completed  ·  " + formatElapsed(System.nanoTime() - startedAt)
 					+ (model != null ? "  ·  " + modelLabel(model) : "") + reset;
 			console.println(footer);
@@ -1071,6 +1076,14 @@ public class TerminalChat implements CommandLineRunner {
 			spinner.stop();
 			closeThinking();
 			closeAnswerBlock();
+			printPlainToolCount();
+		}
+
+		private void printPlainToolCount() {
+			if (plainToolCount > 0) {
+				console.println(RAIL_INDENT + TerminalToolCalls.countLabel(plainToolCount));
+				plainToolCount = 0;
+			}
 		}
 
 		synchronized void detach() {
@@ -1110,16 +1123,9 @@ public class TerminalChat implements CommandLineRunner {
 				pendingTools.remove(activity.id());
 			}
 			showToolOutput(() -> {
-				String label = switch (activity.status()) {
-					case REQUESTED -> "Tool call";
-					case RETURNED -> "Tool result";
-					case FAILED -> "Tool failed";
-					case STOPPED -> "Tool stopped";
-				};
-				String detail = requested ? activity.arguments() : activity.result();
-				String heading = RAIL_INDENT + dim + "→ " + reset + bold + label + " · " + name + reset;
-				console.println(detail == null || detail.isBlank() ? heading
-						: heading + "\n" + transcriptText(detail).indent(RAIL_INDENT.length() + 2).stripTrailing());
+				if (!console.showTools(toolCalls, activity.id(), name, activity.status())) {
+					plainToolCount = Math.max(plainToolCount, activity.id() + 1);
+				}
 			});
 		}
 

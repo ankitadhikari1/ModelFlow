@@ -31,6 +31,7 @@ import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
 
 import com.chatbot.router.ModelRouter;
 import com.chatbot.router.ModelType;
@@ -55,6 +56,40 @@ class ChatPrivacyTest {
 		archive = new SessionHistory(directory.toString());
 		memory = mock(MemoryService.class);
 		when(memory.loadMemory()).thenReturn("- Saved memory marker");
+	}
+
+	@Test
+	void cloudRepairDirectiveSelectsStrongCloudAndSendsOnlyTheTaskToTheToolsModel() throws IOException {
+		List<Prompt> prompts = new ArrayList<>();
+		ChatClient cloud = client(prompt -> {
+			prompts.add(prompt);
+			return answer("Repair response");
+		});
+		var chat = chat(null, cloud);
+		chat.resumeSession(mixedSession());
+		String original = "still not fix use cloud model";
+		assertEquals(ModelType.CLOUD_STRONG, send(chat, original).model());
+		var prompt = prompts.getFirst();
+		assertEquals("still not fix", prompt.getUserMessage().getText());
+		assertTrue(prompt.getSystemMessage().getText().contains("CLOUD_STRONG"));
+		assertEquals(List.of("Cloud context", "Cloud reply", "Local context", "Local reply", "still not fix"), conversation(prompt));
+		var options = (ToolCallingChatOptions) prompt.getOptions();
+		var tools = options.getToolCallbacks().stream().map(tool -> tool.getToolDefinition().name()).toList();
+		assertTrue(tools.containsAll(List.of("listFolder", "readTextFile", "editFile", "load_tools")));
+		assertFalse(tools.contains("createFile"));
+		assertEquals(original, archive.load(chat.activeSessionId().toString()).turns().getLast().user());
+	}
+
+	@Test
+	void keepsALocalPinAndLeavesMentionsAndNegatedDirectivesAlone() {
+		var local = client(prompt -> answer("Local reply"));
+		var chat = chat(local, null);
+		for (String message : List.of("What happens if I use cloud model?", "fix it but don't use cloud model",
+				"Explain how to use cloud model", "Write a guide on how to use cloud model")) {
+			assertEquals(ModelType.LOCAL, send(chat, message).model());
+		}
+		chat.setForcedModel(ModelType.LOCAL);
+		assertEquals(ModelType.LOCAL, send(chat, "fix it, use cloud model").model());
 	}
 
 	@Test
@@ -235,6 +270,11 @@ class ChatPrivacyTest {
 
 	private static ChatClient client(Function<Prompt, Flux<ChatResponse>> stream) {
 		return ChatClient.create(new ChatModel() {
+			@Override
+			public ToolCallingChatOptions getOptions() {
+				return ToolCallingChatOptions.builder().build();
+			}
+
 			@Override
 			public ChatResponse call(Prompt prompt) {
 				throw new UnsupportedOperationException("Expected streaming");

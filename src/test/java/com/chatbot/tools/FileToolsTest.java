@@ -29,6 +29,37 @@ class FileToolsTest {
 	}
 
 	@Test
+	void permanentDeletionBypassesTrashAndFolderDeletionRequiresAnEmptySubdirectory() throws Exception {
+		Path folder = Files.createDirectory(root.resolve("folder"));
+		Path file = Files.writeString(folder.resolve("note.txt"), "note");
+		FileTools approved = tools("y\ny\n");
+		assertTrue(approved.deleteFolder(root.toString()).startsWith("ERROR"));
+		assertTrue(approved.deleteFolder(folder.toString()).contains("must be empty"));
+		assertTrue(tools("n\n").permanentlyDeleteFile(file.toString()).startsWith("Cancelled"));
+		assertTrue(Files.isRegularFile(file));
+		assertTrue(approved.permanentlyDeleteFile(file.toString()).startsWith("Permanently deleted"));
+		assertTrue(approved.deleteFolder(folder.toString()).startsWith("Permanently deleted folder"));
+		assertFalse(Files.exists(folder));
+	}
+
+	@Test
+	void createsProjectFilesAndSupportsCopyInspectAndApprovedRename() throws Exception {
+		FileTools tools = tools("y\n");
+		Path project = root.resolve("Project One");
+		Path index = project.resolve("index.html");
+		assertTrue(tools.replaceFile(index.toString(), "<title>Calculator</title>").startsWith("Created"));
+		assertTrue(tools.getFileInfo(index.toString()).contains("25 bytes"));
+		assertTrue(tools.createDirectory(project.resolve("assets/js").toString()).startsWith("Folder ready"));
+		Path copy = project.resolve("copy.html");
+		assertTrue(tools.copyFile(index.toString(), copy.toString()).startsWith("Copied"));
+		assertTrue(tools.copyFile(index.toString(), copy.toString()).startsWith("ERROR"));
+		Path renamed = project.resolve("other.html");
+		assertTrue(tools.moveFile(copy.toString(), renamed.toString()).startsWith("Moved"));
+		assertFalse(Files.exists(copy));
+		assertEquals(Files.readString(index), Files.readString(renamed));
+	}
+
+	@Test
 	void findsFilesByGlobAndByPartOfName() throws Exception {
 		Files.createDirectories(root.resolve("docs/sub"));
 		Files.writeString(root.resolve("docs/sub/report-2026.pdf"), "x");

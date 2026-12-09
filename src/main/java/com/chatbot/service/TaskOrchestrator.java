@@ -32,7 +32,7 @@ final class TaskOrchestrator {
 	private static final int MAX_FINDING_CHARS = 2_500;
 	private static final Duration STAGE_TIMEOUT = Duration.ofSeconds(90);
 	private static final Set<String> WORKER_TOOLS = Set.of("findFiles", "listFolder", "readTextFile",
-			"searchCode", "readFileLines", "getCurrentDateTime", "calculateDate", "daysBetween", "convertTimeZone", "webSearch");
+			"searchCode", "readFileLines", "getFileInfo", "getCurrentDateTime", "calculateDate", "daysBetween", "convertTimeZone", "webSearch");
 
 	private static final String PLANNER_PROMPT = """
 			Divide the user's latest request into 2 to %d distinct, independent subtasks

@@ -1,8 +1,8 @@
 # ModelFlow
 
-ModelFlow is a terminal AI assistant built with Java 21, Spring Boot 4.2, and Spring AI 2.1. It routes requests between a local Ollama model and two OpenAI tiers using Laya, a FastAPI decision service. It streams replies, runs approved desktop actions, and tracks token usage across saved conversations.
+ModelFlow is a desktop AI assistant with a terminal interface, voice commands, and an optional browser companion. It uses Java 21, Spring Boot 4.2, and Spring AI 2.1. Its router selects between local Ollama and two OpenAI tiers, consulting the Laya FastAPI service for requests that need classification. ModelFlow saves conversations and token usage locally and can work with files, run commands, call HTTP APIs, and deliver reminders.
 
-[Setup](#setup--installation) · [Commands](#cli-commands) · [Data handling](#data-handling) · [Tests](#testing--evaluation)
+[Setup](#setup--installation) · [Tools](#3-tools--safety-guards) · [Commands](#cli-commands) · [Data handling](#data-handling) · [Tests](#testing--evaluation)
 
 ---
 
@@ -10,7 +10,7 @@ ModelFlow is a terminal AI assistant built with Java 21, Spring Boot 4.2, and Sp
 
 ```mermaid
 flowchart TD
-    User["User Input (CLI / Voice)"] --> Override{"CLI Override?\n(/local /fast /cloud)"}
+    User["User Input (CLI / Voice / Companion)"] --> Override{"Model override?\n(Session pin or one-turn instruction)"}
     Override -->|Yes| ClientSelect["Select Forced Client"]
     Override -->|No /auto| Circuit{"Cloud Circuit\nOpen?"}
     Circuit -->|Yes| Local["LOCAL\n(Ollama qwen3.5:4b)"]
@@ -36,6 +36,7 @@ flowchart TD
 | **Main App** | [DecisionDrivenChatbotApplication.java](src/main/java/com/chatbot/DecisionDrivenChatbotApplication.java) | Spring Boot console entry point (`web-application-type: none`). |
 | **Terminal** | [TerminalChat.java](src/main/java/com/chatbot/cli/TerminalChat.java), [CommandLineEditor.java](src/main/java/com/chatbot/cli/CommandLineEditor.java) | Streams formatted replies and provides a JLine command picker, history, and approval prompts. |
 | **Chat Orchestrator** | [ChatService.java](src/main/java/com/chatbot/service/ChatService.java) | Builds shared session context, streams replies, handles fallback, and records eligible memory updates. |
+| **Tool Discovery** | [ToolCatalog.java](src/main/java/com/chatbot/tools/ToolCatalog.java), [ProgressiveTools.java](src/main/java/com/chatbot/service/ProgressiveTools.java) | Indexes native and MCP tools and loads callbacks for each model turn. |
 | **Team Execution** | [TaskOrchestrator.java](src/main/java/com/chatbot/service/TaskOrchestrator.java) | Plans parallel subtasks, runs read-only workers, and returns their findings to the lead. |
 | **Session Archive** | [SessionHistory.java](src/main/java/com/chatbot/service/SessionHistory.java), [RequestUsage.java](src/main/java/com/chatbot/service/RequestUsage.java) | Saves completed turns, supports session resume and concurrent windows, and tracks provider-reported token usage. |
 | **Model Clients** | [AIConfiguration.java](src/main/java/com/chatbot/config/AIConfiguration.java) | Configures `localChatClient`, `cloudFastChatClient`, and `cloudStrongChatClient`. |
@@ -55,6 +56,7 @@ flowchart TD
 
 1. **CLI Override Check** (`ChatService`):
    - Users can pin the session to `LOCAL`, `CLOUD_FAST`, or `CLOUD_STRONG` via `/local`, `/fast`, `/cloud`, or return to automatic routing with `/auto`.
+   - In automatic mode, “use fast cloud model to summarize this file” and “use cloud model to fix the calculator” select a model for one turn. The selected model receives the task and eligible chat history. A session pin takes precedence.
 2. **Cloud Circuit Breaker** (`ModelRouter`):
    - Tracks consecutive cloud failures (`recordCloudFailure()` / `recordCloudSuccess()`).
    - After `cloud-circuit-failure-threshold` failures (default `2`), opens the circuit for `cloud-circuit-cooldown-seconds` (default `60s`), routing directly to `LOCAL` without paying failed cloud request latency.
@@ -80,7 +82,7 @@ flowchart TD
      - `>= 0.56` -> `CLOUD_STRONG` (`gpt-4.1`)
    - If Laya is unavailable or returns no probabilities, falls back to `previousModel` (or `LOCAL` on turn 1).
 6. **Pre-Stream Fallback & Escalation** (`ChatService`):
-   - Fallback is available before the model streams reasoning or an answer and before any tool that can change state starts.
+   - Fallback is available before the model streams reasoning or an answer and before any tool that can change state starts. An explicit one-turn model instruction keeps the requested tier.
    - `CLOUD_* -> LOCAL`: tries the local model when the selected cloud model fails.
    - `LOCAL -> CLOUD_FAST`: tries the fast cloud model when routing is automatic and the cloud circuit is closed.
 7. **Routing Telemetry**:
@@ -95,18 +97,30 @@ Implemented in [MemoryService.java](src/main/java/com/chatbot/service/MemoryServ
 
 ### 3. Tools & Safety Guards
 
-Local and cloud models start each turn with common file tools and `search_available_tools`, `get_tool_details`, and `load_tools`. For standalone current-time questions, the router selects the local model and the initial tool list contains the clock and discovery tools. An exact tool name or ID in a catalog search loads the match when capacity permits. Optional tools loaded during a turn become available in the next model round. An early call to a known native tool can also make it available in the next round. Search returns up to four matches, and each attempt can load up to 16 optional tools and run up to 24 tool rounds or 48 tool calls. Team workers use the same discovery flow within their read-only file, date, and web search permissions.
+Local and cloud models start with `search_available_tools`, `get_tool_details`, and `load_tools`. Most turns also start with common file tools. Repair requests start with folder listing, file search, file reading, and editing. Standalone clock questions start with the clock tool and route to Ollama in automatic mode. An exact tool name or ID in a catalog search loads the match for the next model round when capacity permits. An early call to a known native tool can also make it available in the next round. Search returns up to four matches, and each attempt can load up to 16 optional tools and run up to 24 tool rounds or 48 tool calls. Team workers use the same discovery flow within their read-only file, date, and web search permissions.
 
 | Tools | Operations |
 | --- | --- |
 | [DateTimeTools](src/main/java/com/chatbot/tools/DateTimeTools.java) | `getCurrentDateTime`, `calculateDate`, `daysBetween`, `convertTimeZone` |
-| [FileTools](src/main/java/com/chatbot/tools/FileTools.java) | `findFiles`, `searchCode`, `listFolder`, `readTextFile`, `readFileLines`, `createFile`, `editFile`, `appendToFile`, `replaceFile`, `deleteFile` |
-| [SystemTools](src/main/java/com/chatbot/tools/SystemTools.java) | `getSystemInfo`, `openPath`, `runApplication`, `runCommand` |
+| [MathTools](src/main/java/com/chatbot/tools/MathTools.java) | `calculate` |
+| [FileTools](src/main/java/com/chatbot/tools/FileTools.java) | `findFiles`, `searchCode`, `listFolder`, `readTextFile`, `readFileLines`, `createDirectory`, `deleteFolder`, `getFileInfo`, `copyFile`, `moveFile`, `createFile`, `editFile`, `appendToFile`, `replaceFile`, `deleteFile`, `permanentlyDeleteFile` |
+| [SystemTools](src/main/java/com/chatbot/tools/SystemTools.java) | `getSystemInfo`, `openPath`, `runApplication`, `runCommand`, `startProcess`, `stopProcess` |
+| [NetworkTools](src/main/java/com/chatbot/tools/NetworkTools.java) | `sendRequest`, `downloadFile` |
+| [InteractionTools](src/main/java/com/chatbot/tools/InteractionTools.java) | `promptUser`, `confirmWithUser`, `sendNotification`, `copyToClipboard`, `pasteFromClipboard` |
+| [ReminderTools](src/main/java/com/chatbot/tools/ReminderTools.java) | `scheduleTask` |
 | [WebSearchTools](src/main/java/com/chatbot/tools/WebSearchTools.java) | `webSearch` through Brave Search |
 
-File tools check configured roots and protected directories. `editFile` replaces a unique snippet and preserves the file's line endings. `appendToFile` adds text at the end. Replacing a whole file with `replaceFile`, creating a file over an existing one, deleting a file, and running a shell command each require interactive approval. An unavailable Trash directory blocks deletion. A blank Trash setting enables a separate permanent-deletion prompt.
+File tools check configured roots and protected directories. `editFile` replaces a unique snippet and preserves the file's line endings. `appendToFile` adds text at the end. Both full-content write tools create missing parent folders. Overwriting an existing file, moving a file, deleting a file, and running a shell command each require interactive approval. `deleteFile` uses the configured Trash, or requests permanent deletion when the Trash setting is blank. `permanentlyDeleteFile` bypasses Trash with explicit approval. `deleteFolder` removes empty folders below allowed roots.
 
-File-tool changes appear in both chats with the path and line totals. Open **Show details** for the patch with old and new line numbers and green and red backgrounds. In the interactive terminal, click the control or press **Ctrl+X**, then **D**, to toggle the latest visible card. Plain terminal output prints the patch directly. Completed turns keep their patches in the session history.
+`startProcess` returns a PID that `stopProcess` can use during the same app instance. Both calls require approval. HTTP requests and downloads also require approval. The HTTP tools report redirect responses so you can approve the next URL separately. Downloads save up to 50 MiB and require a new destination.
+
+`promptUser` asks for a reply in the next chat message. `confirmWithUser` opens the interactive approval dialog. Clipboard tools operate on the ModelFlow host and require approval. Notifications appear on the macOS desktop when available and in the host console otherwise. One-time reminders are stored in `history/reminders` by default. ModelFlow delivers reminders that came due while it was offline on the next startup.
+
+Try asking “Find PDF files in my Downloads,” “Download this URL to `~/Downloads/report.pdf`,” or “Remind me tomorrow at 9 AM to review the report.” ModelFlow presents any required approval before it performs the action.
+
+Tool calls are grouped by turn. Click the count in the browser or interactive terminal to inspect tool names and statuses. In the terminal, **Ctrl+X**, then **T**, toggles the latest visible tool group.
+
+File-tool changes appear in both chats with the path and line totals. Open **Show details** for the patch with old and new line numbers and green and red backgrounds. In the interactive terminal, click the control or press **Ctrl+X**, then **D**, to toggle the latest visible card. In a plain terminal, use `/diff` to view the patch. Completed turns keep their patches in the session history.
 
 Approved shell commands run with the launching user's OS permissions, starting in a validated working directory. ModelFlow keeps up to 4,000 characters of command output and attempts to terminate the shell and its detected descendants after 60 seconds.
 
@@ -219,7 +233,7 @@ curl -fsS -H "Authorization: Bearer ${MODELFLOW_REMOTE_TOKEN}" http://127.0.0.1:
 
 Messages in the same session run in order. Use `/history` and `/resume <id>` in the terminal to continue a
 conversation created through the API. In the remote profile, an interactive terminal shows the request
-ID and accepts `approve <id>` or `deny <id>`. The API can answer the same request. Piped terminal input
+selector for Approve or Deny. The API can answer the same request. Piped terminal input
 uses the sequential `[y/N]` prompt for terminal-originated requests.
 
 Approvals expire after five minutes by default. Set `CHATBOT_REMOTE_APPROVAL_TIMEOUT` to change this.
@@ -345,7 +359,7 @@ The interactive composer stays at the bottom. Streaming replies and thinking fol
 - Press **Ctrl+C** or enter **stop** to stop the current reply. The partial reply stays visible. Only completed turns are saved.
 - Enter a correction such as **Actually, use SQLite instead** to redirect the current task. ModelFlow restarts the request with your correction and keeps the model already selected for that task. If a tool that can change state already started, it sends just the new instruction so the prior action is not replayed automatically.
 - Send a separate request to queue it. Use **Next:** to make an ambiguous request queue explicitly. **show queue** lists waiting requests, and **clear queue** removes them. Queued requests run in order after the current task completes or stops.
-- When ModelFlow asks for tool approval, enter **approve** or **deny**. Other messages can still queue or redirect work. Piped input uses sequential execution and the `[y/N]` approval prompt.
+- When ModelFlow asks for tool approval, use **↑/↓** to select **Approve** or **Deny**, then press **Enter**. Other messages can still queue or redirect work. Piped input uses sequential execution and the `[y/N]` approval prompt.
 
 For example, enter `/team Compare SQLite and PostgreSQL for a small desktop app. Cover setup, concurrency, and backups.`
 The planner assigns independent subtasks to workers using the selected model tier. Workers can use ModelFlow's
@@ -376,10 +390,12 @@ Partial totals reflect incomplete streams or missing provider counts. Older sess
 | **OpenAI chat** | The latest request when selected by `/fast`, `/cloud`, or `/auto`, plus the same eligible prior exchanges that Ollama receives. Cloud tool calls can send their results to the model. |
 | **OpenAI voice** | Recording audio from `/listen` and reply text when read-aloud is enabled, including replies generated by Ollama. |
 | **Brave Search** | The search query when the web search tool runs. |
+| **HTTP endpoints** | The URL, headers, and body supplied to an approved HTTP request. Downloads send an approved GET request to the supplied URL. |
+| **Configured MCP servers** | Tool arguments supplied to approved MCP calls. |
 
 Shared session context includes eligible Ollama and OpenAI turns from older archives. Saved long-term memory stays local. `/team` planning uses the shared context. If a local team request escalates to the cloud, local findings stay local.
 
-Conversation transcripts live in `history/sessions/`, long-term notes in `memory/memory.md`, and routing telemetry in `logs/routing.jsonl` by default. `/new` starts a fresh conversation and leaves saved sessions and long-term memory on disk.
+Conversation transcripts and tool activity live in `history/sessions/`, long-term notes in `memory/memory.md`, pending reminders in `history/reminders/`, and routing telemetry in `logs/routing.jsonl` by default. Text shared through an approved clipboard read can reach the selected model and appear in saved tool activity. `/new` starts a fresh conversation and leaves saved sessions and long-term memory on disk.
 
 ## Configuration Reference
 
@@ -392,6 +408,7 @@ These properties are defined in [application.yml](src/main/resources/application
 - `agent.memory.file` and `chatbot.memory.enabled` select the memory file (`memory/memory.md`) and toggle memory (enabled by default).
 - `agent.tools.allowed-roots` defaults to the user's home directory. `agent.tools.trash-dir` defaults to `~/.Trash`.
 - `chatbot.history.directory` selects the session archive (`history/sessions`).
+- `chatbot.reminders.directory` selects the pending reminder directory (`history/reminders`).
 - `chatbot.warmup.enabled` toggles background startup warm-up (enabled by default).
 - `voice.transcription-model`, `voice.speech-model`, `voice.voice`, and `voice.auto-speak` configure voice behavior.
 - `laya.base-url`: Laya service URL (`http://localhost:8001`).
@@ -420,6 +437,7 @@ Run just the tests that do not depend on the live Laya service.
 
 - [ChatPrivacyTest.java](src/test/java/com/chatbot/service/ChatPrivacyTest.java) checks the context sent by local chat, OpenAI chat, team planning, and fallback.
 - [SessionHistoryTest.java](src/test/java/com/chatbot/service/SessionHistoryTest.java), [FileToolsTest.java](src/test/java/com/chatbot/tools/FileToolsTest.java), and [SystemToolsTest.java](src/test/java/com/chatbot/tools/SystemToolsTest.java) cover session recovery, deletion approval, and bounded command output.
+- [NetworkToolsTest.java](src/test/java/com/chatbot/tools/NetworkToolsTest.java) checks HTTP requests and downloads against a local server. [ReminderToolsTest.java](src/test/java/com/chatbot/tools/ReminderToolsTest.java) checks approval and recovery of overdue reminders.
 
 ### Run the 36-Prompt Laya Calibration Eval
 ```bash

@@ -12,6 +12,7 @@ __pycache__/
 logs/
 /memory/memory.md
 /history/sessions/
+/history/reminders/
 /history/push-devices.json
 /history/push-devices-*.tmp
 *.p8

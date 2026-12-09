@@ -88,6 +88,12 @@ public class ConsoleInput {
 		return true;
 	}
 
+	public void showNotification(String text) {
+		if (!printAbove(text)) {
+			System.out.println(text);
+		}
+	}
+
 	synchronized void resetTranscript() {
 		if (editor != null) {
 			editor.resetTranscript();
@@ -97,6 +103,11 @@ public class ConsoleInput {
 	boolean showDiff(TerminalDiff diff) {
 		CommandLineEditor current = editor;
 		return current != null && current.showDiff(diff);
+	}
+
+	boolean showTools(TerminalToolCalls tools, int id, String name, com.chatbot.service.ToolActivity.Status status) {
+		CommandLineEditor current = editor;
+		return current != null && current.showTools(tools, id, name, status);
 	}
 
 	String readChatLine(String prompt) {
@@ -166,9 +177,11 @@ public class ConsoleInput {
 		if (Thread.currentThread().isInterrupted()) {
 			return false;
 		}
+		UUID id = UUID.randomUUID();
 		synchronized (this) {
 			pendingApproval = approval;
-			printAbove(approvalDetails(action) + "\n      Type approve or deny, or press Ctrl+C to stop.");
+			if (editor != null) editor.showApproval(id, approvalDetails(action), approval::complete);
+			else printAbove(approvalDetails(action));
 		}
 		try {
 			return approval.get() && !Thread.currentThread().isInterrupted();
@@ -180,19 +193,22 @@ public class ConsoleInput {
 		} finally {
 			synchronized (this) {
 				pendingApproval = null;
+				if (editor != null) editor.closeApproval(id);
 			}
 		}
 	}
 
 	public synchronized void showSharedApproval(UUID id, String action, Predicate<Boolean> answer) {
 		sharedApprovals.put(id, answer);
-		printAbove(approvalDetails(action) + "\n      Type approve " + id + " or deny " + id + ".");
+		if (editor != null) editor.showApproval(id, approvalDetails(action), answer);
+		else printAbove(approvalDetails(action));
 	}
 
 	public synchronized void finishSharedApproval(UUID id, Boolean approved) {
 		if (sharedApprovals.remove(id) != null) {
 			String result = approved == null ? "closed" : approved ? "approved" : "rejected";
-			printAbove("      Approval " + id + " " + result + ".");
+			printAbove("      Request " + result + ".");
+			if (editor != null) editor.closeApproval(id);
 		}
 	}
 

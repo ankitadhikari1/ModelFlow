@@ -188,7 +188,7 @@ class InteractiveChatTest {
 	}
 
 	@Test
-	void displaysToolArgumentsAndResultsAroundApprovalBeforeShowingCompletion() throws Exception {
+	void showsOnlyTheToolCallAroundApprovalBeforeShowingCompletion() throws Exception {
 		Path file = Files.writeString(directory.resolve("note.txt"), "original");
 		String arguments = new ObjectMapper().writeValueAsString(Map.of("path", file.toString(), "content", "updated"));
 		TestConsole console = new TestConsole();
@@ -198,8 +198,8 @@ class InteractiveChatTest {
 		try (TerminalRun ignored = run(chat, console)) {
 			console.send("Update the note");
 			String beforeApproval = console.awaitOutput("Waiting for approval");
-			assertTrue(beforeApproval.contains("Tool call · replaceFile"), beforeApproval);
-			assertTrue(beforeApproval.contains(arguments), beforeApproval);
+			assertFalse(beforeApproval.contains("Tool call · replaceFile"), beforeApproval);
+			assertFalse(beforeApproval.contains(arguments), beforeApproval);
 			assertTrue(beforeApproval.contains("I’ll update the note.\n"), beforeApproval);
 			assertFalse(beforeApproval.contains("Completed"), beforeApproval);
 			console.awaitNotice("Approval needed");
@@ -209,7 +209,7 @@ class InteractiveChatTest {
 
 			console.send("approve");
 			String afterApproval = console.awaitOutput("✓ Completed");
-			assertTrue(afterApproval.contains("Tool result · replaceFile"), afterApproval);
+			assertFalse(afterApproval.contains("Tool result · replaceFile"), afterApproval);
 			assertTrue(afterApproval.contains("Updated the note."), afterApproval);
 			assertEquals("updated", Files.readString(file));
 			assertEquals("COMPLETED", chat.runStatus(pending.id()).status().name());
@@ -227,8 +227,8 @@ class InteractiveChatTest {
 		try (TerminalRun ignored = run(chat, console)) {
 			console.send("Find a date tool");
 			String failed = console.awaitOutput("The model timed out");
-			assertTrue(failed.contains("Tool call · search_available_tools"), failed);
-			assertTrue(failed.contains("Tool result · search_available_tools"), failed);
+			assertTrue(failed.contains("1 tool call"), failed);
+			assertFalse(failed.contains("Tool result · search_available_tools"), failed);
 			assertFalse(failed.contains("✓ Completed"), failed);
 			assertEquals("FAILED", chat.sessionRuns(chat.activeSessionId()).getFirst().status().name());
 

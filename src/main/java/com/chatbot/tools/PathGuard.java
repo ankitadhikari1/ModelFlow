@@ -73,13 +73,13 @@ public class PathGuard {
 	 */
 	static Path realish(Path absolute) {
 		Path existing = absolute;
-		while (!Files.exists(existing) && existing.getParent() != null) {
+		while (Files.notExists(existing, java.nio.file.LinkOption.NOFOLLOW_LINKS) && existing.getParent() != null) {
 			existing = existing.getParent();
 		}
 		try {
 			return existing.toRealPath().resolve(existing.relativize(absolute)).normalize();
 		} catch (IOException exception) {
-			return absolute;
+			throw new IllegalArgumentException("Cannot resolve path: " + absolute, exception);
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package com.chatbot.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -258,7 +259,7 @@ class SessionHistoryTest {
 	}
 
 	@Test
-	void plainTerminalPrintsThePatchBeforeTheReplyWithoutADiffCommand() throws Exception {
+	void plainTerminalKeepsThePatchBehindTheDiffCommand() throws Exception {
 		SessionHistory archive = new SessionHistory(directory.toString());
 		Path file = directory.resolve("created.txt");
 		String arguments = new ObjectMapper().writeValueAsString(Map.of("path", file.toString(), "content", "new line"));
@@ -277,8 +278,8 @@ class SessionHistoryTest {
 
 		String output = runTerminal(chat, "Write a file\n/exit\n");
 		assertTrue(output.contains("Created  " + file.toRealPath() + "  +1  −0"), output);
-		assertTrue(output.contains("1  +new line"), output);
-		assertTrue(output.indexOf("+new line") < output.indexOf("Finished writing."), output);
+		assertFalse(output.contains("1  +new line"), output);
+		assertTrue(output.contains("Finished writing."), output);
 	}
 
 	@Test

@@ -705,7 +705,7 @@ function savedReply(turn, index) {
     body.before(block.details);
   }
   if (run?.tools?.length) {
-    const tools = make("div", "tool-activities");
+    const tools = toolPanel(run.id);
     renderToolActivities(tools, run.tools);
     body.before(tools);
   }
@@ -718,25 +718,30 @@ function savedReply(turn, index) {
   return reply;
 }
 
+function toolPanel(runId) {
+  const panel = make("details", "tool-activities");
+  panel.open = liveCards.get(runId)?.tools.open || false;
+  panel.append(make("summary"), make("ul", "tool-list"));
+  return panel;
+}
+
 function renderToolActivities(panel, tools = []) {
   panel.hidden = !tools.length;
+  const [summary, list] = panel.children;
+  const running = tools.filter((tool) => tool.status === "REQUESTED").length;
+  const count = tools.length;
+  const label = `${count} tool call${count === 1 ? "" : "s"}${running ? ` · ${running} running` : ""}`;
+  if (summary.textContent !== label) summary.textContent = label;
   tools.forEach((tool, index) => {
-    let item = panel.children[index];
+    let item = list.children[index];
     if (!item) {
-      item = make("details", "tool-activity");
-      const result = make("div", "tool-result");
-      result.hidden = true;
-      result.append(make("p", "tool-label", "Result"), make("pre"));
-      item.append(make("summary"), make("p", "tool-label", "Arguments"), make("pre", "", tool.arguments), result);
-      panel.append(item);
+      item = make("li", "tool-activity");
+      item.append(make("span", "tool-name", tool.name), make("span", "tool-status"));
+      list.append(item);
     }
     if (item.dataset.status === tool.status) return;
     item.dataset.status = tool.status;
-    const status = { REQUESTED: "Requested", RETURNED: "Returned", FAILED: "Failed", STOPPED: "Stopped" }[tool.status];
-    item.firstElementChild.textContent = `${tool.name} · ${status}`;
-    const result = item.lastElementChild;
-    result.hidden = tool.status === "REQUESTED";
-    result.lastElementChild.textContent = tool.result || "No output";
+    item.lastElementChild.textContent = { REQUESTED: "Running", RETURNED: "Done", FAILED: "Failed", STOPPED: "Stopped" }[tool.status];
   });
 }
 
@@ -761,7 +766,7 @@ function renderLiveRuns(runs) {
       const assistant = make("article", "message message-model live-reply");
       const label = make("p", "message-label");
       const thought = thinkingBlock(true);
-      const tools = make("div", "tool-activities");
+      const tools = toolPanel(run.id);
       const fileChanges = fileChangesPanel();
       const reply = make("p", "message-text");
       const activity = make("p", "run-activity");

@@ -1,7 +1,16 @@
 package com.chatbot;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+
+import com.chatbot.tools.ToolCatalog;
 
 @SpringBootTest(properties = {
 		"chatbot.cli.enabled=false",
@@ -11,7 +20,15 @@ import org.springframework.boot.test.context.SpringBootTest;
 class DecisionDrivenChatbotApplicationTests {
 
 	@Test
-	void contextLoads() {
+	void newToolsAreRegistered(@Autowired ToolCatalog catalog) {
+		for (String name : List.of("permanentlyDeleteFile", "deleteFolder", "startProcess", "stopProcess",
+				"sendRequest", "downloadFile", "promptUser", "confirmWithUser", "sendNotification",
+				"copyToClipboard", "pasteFromClipboard", "scheduleTask")) {
+			assertNotNull(catalog.find(name, false), name);
+		}
+		var prompt = catalog.find("promptUser", false).callback();
+		assertTrue(prompt.getToolMetadata().returnDirect());
+		assertEquals("Which file should I open?", prompt.call("{\"question\":\"Which file should I open?\"}"));
 	}
 
 }

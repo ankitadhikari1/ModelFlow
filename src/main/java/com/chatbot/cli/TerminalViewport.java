@@ -67,6 +67,23 @@ final class TerminalViewport {
 		scrollOffset = Math.min(scrollOffset, oldestPage());
 	}
 
+	void updateTools(TerminalToolCalls tools) {
+		int laterRows = 0;
+		for (var reverse = transcript.descendingIterator(); reverse.hasNext();) {
+			TranscriptLine line = reverse.next();
+			if (line.tools == tools) {
+				int before = line.rows.size();
+				line.reflow(transcriptWidth);
+				int delta = line.rows.size() - before;
+				transcriptRowCount += delta;
+				if (scrollOffset > laterRows) scrollOffset = Math.clamp(scrollOffset + delta, 0, oldestPage());
+				return;
+			}
+			laterRows += line.rows.size();
+		}
+		appendBlock(new TranscriptLine(tools));
+	}
+
 	private void appendBlock(TranscriptLine line) {
 		line.reflow(transcriptWidth);
 		transcript.addLast(line);
@@ -146,7 +163,7 @@ final class TerminalViewport {
 		boolean clicked = button != null && button == buttonAt(column, row);
 		if (clicked) {
 			cancelSelection();
-			toggleDiff(button, row);
+			toggleGroup(button, row);
 			return "";
 		}
 		String text = selection.text();
@@ -172,13 +189,25 @@ final class TerminalViewport {
 		if (displayedFrame == null || displayedFrame.buttons().isEmpty()) {
 			return false;
 		}
-		int row = Collections.max(displayedFrame.buttons().keySet());
+		return toggleVisibleGroup(false);
+	}
+
+	boolean toggleVisibleTools() {
+		return toggleVisibleGroup(true);
+	}
+
+	private boolean toggleVisibleGroup(boolean tools) {
+		if (displayedFrame == null) return false;
+		int row = displayedFrame.buttons().entrySet().stream()
+				.filter(entry -> (entry.getValue().tools != null) == tools)
+				.mapToInt(Map.Entry::getKey).max().orElse(-1);
+		if (row < 0) return false;
 		cancelSelection();
-		toggleDiff(displayedFrame.buttons().get(row), row);
+		toggleGroup(displayedFrame.buttons().get(row), row);
 		return true;
 	}
 
-	private void toggleDiff(TranscriptLine line, int row) {
+	private void toggleGroup(TranscriptLine line, int row) {
 		int laterRows = 0;
 		for (Iterator<TranscriptLine> reverse = transcript.descendingIterator(); reverse.hasNext();) {
 			TranscriptLine block = reverse.next();
@@ -366,7 +395,10 @@ final class TerminalViewport {
 		terminal.puts(Capability.exit_ca_mode);
 		// Leave the recent transcript in the shell's normal scrollback when the app exits.
 		for (TranscriptLine line : transcript) {
-			if (line.diff == null) {
+			if (line.tools != null) {
+				terminal.writer().println("      " + line.tools.label());
+				if (line.open) line.tools.details().forEach(terminal.writer()::println);
+			} else if (line.diff == null) {
 				terminal.writer().println(line.text.toAnsi(terminal));
 			} else if (line.open) {
 				for (var detail : line.diff.patch()) {
@@ -380,16 +412,31 @@ final class TerminalViewport {
 	private static final class TranscriptLine {
 		private final AttributedString text;
 		private final TerminalDiff diff;
+		private final TerminalToolCalls tools;
 		private List<HistoryRow> rows;
 		private boolean open;
 
 		TranscriptLine(AttributedString text, TerminalDiff diff) {
 			this.text = text;
 			this.diff = diff;
+			this.tools = null;
+		}
+
+		TranscriptLine(TerminalToolCalls tools) {
+			this.text = null;
+			this.diff = null;
+			this.tools = tools;
 		}
 
 		void reflow(int width) {
 			rows = new ArrayList<>();
+			if (tools != null) {
+				String title = (open ? "[▾ " : "[▸ ") + tools.label() + "]";
+				var button = new AttributedString((width >= title.length() + 6 ? "      " : "") + title);
+				rows.add(new HistoryRow(button.columnSubSequence(0, Math.min(width, button.columnLength())), false, this, null));
+				if (open) tools.details().forEach(detail -> wrapLine(new AttributedString(detail), width, null));
+				return;
+			}
 			if (diff == null) {
 				wrapLine(text, width, null);
 				return;

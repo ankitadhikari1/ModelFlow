@@ -19,7 +19,7 @@ import java.nio.file.Path;
 import java.nio.file.PathMatcher;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.time.Instant;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -90,7 +90,8 @@ public class FileTools {
 			boolean glob = wanted.contains("*") || wanted.contains("?");
 			PathMatcher matcher = glob ? FileSystems.getDefault().getPathMatcher("glob:" + wanted) : null;
 
-			List<Path> hits = new ArrayList<>();
+			record Hit(Path path, FileTime modified) {}
+			List<Hit> hits = new ArrayList<>();
 			boolean[] stoppedEarly = { false };
 			Files.walkFileTree(start, EnumSet.noneOf(FileVisitOption.class), MAX_DEPTH, new SimpleFileVisitor<>() {
 				private long visited;
@@ -110,7 +111,7 @@ public class FileTools {
 						String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
 						boolean matches = glob ? matcher.matches(Path.of(name)) : name.contains(wanted);
 						if (matches) {
-							hits.add(file);
+							hits.add(new Hit(file, attrs.lastModifiedTime()));
 						}
 						if (hits.size() >= MAX_MATCHES) {
 							stoppedEarly[0] = true;
@@ -134,12 +135,12 @@ public class FileTools {
 				return "No files matching '" + namePattern + "' under " + start
 						+ (stoppedEarly[0] ? " (search stopped early; try a narrower folder)." : ".");
 			}
-			hits.sort(Comparator.comparing(FileTools::lastModified).reversed());
+			hits.sort(Comparator.comparing(Hit::modified).reversed().thenComparing(Hit::path));
 
 			StringBuilder result = new StringBuilder();
 			result.append("Found ").append(hits.size()).append(" file(s) under ").append(start);
 			result.append(stoppedEarly[0] ? " (search stopped early; try a narrower folder)" : "").append(":\n");
-			hits.stream().limit(MAX_RESULTS).forEach(p -> result.append(p).append('\n'));
+			hits.stream().limit(MAX_RESULTS).map(Hit::path).forEach(p -> result.append(p).append('\n'));
 			if (hits.size() > MAX_RESULTS) {
 				result.append("...and ").append(hits.size() - MAX_RESULTS).append(" more.\n");
 			}
@@ -345,23 +346,78 @@ public class FileTools {
 		}
 	}
 
+	@Tool(description = "Create a folder and missing parents. Returns the absolute path. Existing folders are accepted.")
+	public String createDirectory(@ToolParam(description = "Folder path") String path) {
+		try {
+			return "Folder ready: " + Files.createDirectories(guard.check(path));
+		} catch (Exception exception) {
+			return ToolText.error(exception);
+		}
+	}
+
+	@Tool(description = "Inspect a path: existence, type, size in bytes for files, and last modified time.")
+	public String getFileInfo(@ToolParam(description = "File or folder path") String path) {
+		try {
+			Path file = guard.check(path);
+			if (Files.notExists(file)) return "Missing: " + file;
+			BasicFileAttributes info = Files.readAttributes(file, BasicFileAttributes.class);
+			String type = info.isDirectory() ? "Directory" : info.isRegularFile() ? "File" : "Other";
+			return type + ": " + file + (info.isRegularFile() ? " (" + info.size() + " bytes)" : "")
+					+ ", modified " + info.lastModifiedTime();
+		} catch (Exception exception) {
+			return ToolText.error(exception);
+		}
+	}
+
+	@Tool(description = "Copy one regular file to a new file in an existing folder. Existing destinations are refused.")
+	public String copyFile(@ToolParam(description = "Existing file path") String source,
+			@ToolParam(description = "New file path") String destination) {
+		try {
+			Path from = guard.check(source);
+			requireRegularFile(from);
+			Path target = Files.copy(from, guard.check(destination));
+			FileChanges.record(target, Kind.CREATED, "", FileChanges.readForDiff(target));
+			return "Copied to " + target;
+		} catch (Exception exception) {
+			return ToolText.error(exception);
+		}
+	}
+
+	@Tool(description = "Move or rename one regular file after approval. Destination must be a new file path.")
+	public String moveFile(@ToolParam(description = "Existing file path") String source,
+			@ToolParam(description = "New file path in an existing folder") String destination) {
+		try {
+			Path from = guard.check(source);
+			Path target = guard.check(destination);
+			requireRegularFile(from);
+			if (Files.exists(target)) return "ERROR: destination already exists: " + target;
+			if (!confirmer.confirm("Move " + from + " to " + target + "?")) return "Cancelled by the user.";
+			if (!guard.check(source).equals(from) || !guard.check(destination).equals(target)) {
+				return "ERROR: path changed during approval.";
+			}
+			requireRegularFile(from);
+			Files.move(from, target);
+			String text = FileChanges.readForDiff(target);
+			FileChanges.record(from, Kind.DELETED, text, "");
+			FileChanges.record(target, Kind.CREATED, "", text);
+			return "Moved to " + target;
+		} catch (Exception exception) {
+			return ToolText.error(exception);
+		}
+	}
+
 	@Tool(description = "Create a new text file with the given content. Creates missing folders too. "
 			+ "If the file already exists the user is asked to approve overwriting it.")
 	public String createFile(
 			@ToolParam(description = "Path of the file to create, such as '~/Desktop/todo.txt'") String path,
 			@ToolParam(description = "Text to write into the file") String content) {
 		try {
+			if (content == null) return "ERROR: supply the file contents (an empty string creates an empty file).";
 			Path file = guard.check(path);
 			if (Files.exists(file)) {
 				return replaceFile(path, content);
 			}
-			String text = content == null ? "" : content;
-			Files.createDirectories(file.getParent());
-			Files.writeString(file, text, UTF_8, WRITE, CREATE_NEW);
-			if (!FileChanges.record(file, Kind.CREATED, "", text)) {
-				ToolText.announce("Created", file.toString());
-			}
-			return "Created " + file + " (" + text.length() + " characters).";
+			return writeNewFile(file, content);
 		} catch (Exception exception) {
 			return ToolText.error(exception);
 		}
@@ -426,15 +482,16 @@ public class FileTools {
 		}
 	}
 
-	@Tool(description = "Replace the entire contents of an existing text file. Pass the complete new content. "
+	@Tool(description = "Write complete text file contents. Creates a missing file and parent folders. "
 			+ "The app requests overwrite approval. Use this for whole-file rewrites.")
-	public String replaceFile(@ToolParam(description = "Path to the existing text file") String path,
+	public String replaceFile(@ToolParam(description = "Path to the text file") String path,
 			@ToolParam(description = "Complete new file contents. An empty string clears the file.") String content) {
 		try {
 			if (content == null) {
 				return "ERROR: supply the complete new file contents.";
 			}
 			Path file = guard.check(path);
+			if (Files.notExists(file)) return writeNewFile(file, content);
 			String text = readEditableText(file);
 			String revised = normalizeLineEndings(content, lineEnding(text));
 			if (text.equals(revised)) {
@@ -448,6 +505,15 @@ public class FileTools {
 		} catch (Exception exception) {
 			return ToolText.error(exception);
 		}
+	}
+
+	private String writeNewFile(Path file, String text) throws IOException {
+		Files.createDirectories(file.getParent());
+		Files.writeString(file, text, UTF_8, WRITE, CREATE_NEW);
+		if (!FileChanges.record(file, Kind.CREATED, "", text)) {
+			ToolText.announce("Created", file.toString());
+		}
+		return "Created " + file + " (" + text.length() + " characters).";
 	}
 
 	private String readEditableText(Path file) throws IOException {
@@ -497,6 +563,38 @@ public class FileTools {
 	@Tool(description = "Delete a file after user approval. Uses Trash when configured, or explicitly asks "
 			+ "for permanent deletion when Trash is disabled. Folders cannot be deleted with this tool.")
 	public String deleteFile(@ToolParam(description = "Path of the file to delete") String path) {
+		return deleteFile(path, trashDir);
+	}
+
+	@Tool(description = "Permanently delete a file after explicit user approval, bypassing the Trash.")
+	public String permanentlyDeleteFile(@ToolParam(description = "Path of the file to permanently delete") String path) {
+		return deleteFile(path, null);
+	}
+
+	@Tool(description = "Permanently delete an empty folder after explicit user approval.")
+	public String deleteFolder(@ToolParam(description = "Path of the empty folder") String path) {
+		try {
+			Path directory = guard.check(path);
+			if (guard.roots().contains(directory) || !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
+					|| Files.isSymbolicLink(guard.resolve(path))) {
+				return "ERROR: choose an empty folder below an allowed root.";
+			}
+			try (var entries = Files.list(directory)) {
+				if (entries.findAny().isPresent()) {
+					return "ERROR: folder must be empty: " + directory;
+				}
+			}
+			if (!confirmer.confirm("Permanently delete empty folder " + directory + "?")) {
+				return "Cancelled by the user. The folder was not deleted.";
+			}
+			Files.delete(directory);
+			return "Permanently deleted folder " + directory + ".";
+		} catch (Exception exception) {
+			return ToolText.error(exception);
+		}
+	}
+
+	private String deleteFile(String path, Path trashDir) {
 		try {
 			Path file = guard.check(path);
 			requireRegularFile(file);
@@ -532,14 +630,6 @@ public class FileTools {
 		}
 		if (!Files.isRegularFile(file)) {
 			throw new IllegalArgumentException("Not a regular file: " + file);
-		}
-	}
-
-	private static Instant lastModified(Path file) {
-		try {
-			return Files.getLastModifiedTime(file).toInstant();
-		} catch (IOException exception) {
-			return Instant.EPOCH;
 		}
 	}
 

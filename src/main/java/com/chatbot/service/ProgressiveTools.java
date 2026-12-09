@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.springframework.ai.chat.client.ChatClientRequest;
@@ -30,6 +31,7 @@ import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.ai.tool.definition.ToolDefinition;
 
+import com.chatbot.router.ModelRouter;
 import com.chatbot.tools.ToolCatalog;
 import com.chatbot.tools.ToolCatalog.Category;
 import com.chatbot.tools.ToolCatalog.Entry;
@@ -41,8 +43,14 @@ final class ProgressiveTools extends ToolCallingAdvisor {
 			Call listed tools directly. Load known names with load_tools. Otherwise search_available_tools by capability.
 			Exact search matches load automatically. Call loaded tools next round. Inspect schemas with get_tool_details.
 			""";
-	private static final List<String> DEFAULT_TOOLS = List.of("findFiles", "readTextFile", "editFile", "appendToFile",
+	private static final List<String> DEFAULT_TOOLS = List.of("findFiles", "readTextFile", "createFile", "editFile", "appendToFile",
 			"replaceFile");
+	private static final Pattern REPAIR = Pattern.compile(
+			"^(?:please +)?(?:fix|repair|debug|still (?:not fix(?:ed)?|broken|failing))\\b",
+			Pattern.CASE_INSENSITIVE);
+	private static final Pattern MODEL_NAME = Pattern.compile(
+			"(?:(?:use|load|switch[_ -]?to)[_ -]?)?(?:cloud(?:[_ -]?(?:fast|strong))?|(?:fast|strong)[_ -]?cloud|local|ollama|openai)(?:[_ -]?model)?",
+			Pattern.CASE_INSENSITIVE);
 	private static final int MAX_LOAD_BATCH = 4;
 	private static final int MAX_LOADED = 16;
 	private static final int MAX_TOOL_CALLS = 48;
@@ -58,11 +66,11 @@ final class ProgressiveTools extends ToolCallingAdvisor {
 	private final Map<String, Entry> discovered = new LinkedHashMap<>();
 
 	ProgressiveTools(ToolCatalog catalog, Predicate<Entry> visible, boolean includeMcp, ChatControl control) {
-		this(catalog, visible, includeMcp, control, false);
+		this(catalog, visible, includeMcp, control, "");
 	}
 
 	ProgressiveTools(ToolCatalog catalog, Predicate<Entry> visible, boolean includeMcp, ChatControl control,
-			boolean clockQuestion) {
+			String task) {
 		super(new RequestToolCallingManager(control), DEFAULT_TOOL_EXECUTION_ELIGIBILITY_CHECKER, DEFAULT_ORDER, true);
 		this.catalog = catalog;
 		this.visible = visible;
@@ -72,7 +80,9 @@ final class ProgressiveTools extends ToolCallingAdvisor {
 		for (ToolCallback callback : ToolCallbacks.from(this)) {
 			callbacks.add(control.guard(callback, false));
 		}
-		this.initialNames = clockQuestion ? List.of("getCurrentDateTime") : DEFAULT_TOOLS;
+		this.initialNames = ModelRouter.isClockQuestion(task) ? List.of("getCurrentDateTime")
+				: REPAIR.matcher(task.stripLeading()).find() ? List.of("listFolder", "findFiles", "readTextFile", "editFile")
+				: DEFAULT_TOOLS;
 		for (String name : initialNames) {
 			Entry entry = catalog.find(name, false);
 			if (entry != null && visible.test(entry)) {
@@ -205,7 +215,10 @@ final class ProgressiveTools extends ToolCallingAdvisor {
 		List<String> results = new ArrayList<>();
 		for (String name : toolNames.stream().distinct().toList()) {
 			Entry entry = find(name);
-			if (entry == null || !entry.isAvailable()) {
+			if (entry == null && name != null && name.length() <= 80 && MODEL_NAME.matcher(name.strip()).matches()) {
+				results.add("ModelFlow has already selected " + control.selectedModel()
+						+ ". Continue the user's task with the available tools.");
+			} else if (entry == null || !entry.isAvailable()) {
 				results.add("Unknown or unavailable: " + (name == null || name.length() > 128 ? "(invalid name)" : name));
 			} else if (isLoaded(entry)) {
 				results.add("Already loaded: " + entry.name());
@@ -294,7 +307,8 @@ final class ProgressiveTools extends ToolCallingAdvisor {
 							? message.getResponses() : List.of();
 			for (int index = 0; index < requests.size(); index++) {
 				if (index < responses.size()) {
-					run.finishTool(requests.get(index), ToolActivity.Status.RETURNED, responses.get(index).responseData());
+					String data = responses.get(index).responseData();
+					run.finishTool(requests.get(index), ToolActivity.resultStatus(data), data);
 				} else {
 					run.finishTool(requests.get(index), missingStatus, detail);
 				}

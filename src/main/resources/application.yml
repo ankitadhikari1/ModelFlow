@@ -44,6 +44,8 @@ spring:
 logging:
   level:
     root: WARN
+    # Sampling callbacks are optional for a tool-only MCP client.
+    org.springframework.ai.mcp.annotation.provider.sampling.SyncMcpSamplingProvider: ERROR
     # Set com.chatbot.router to DEBUG to print one line per message showing P(CLOUD) and the route chosen.
     # com.chatbot.router: DEBUG
     # Netty logs an ERROR when its macOS DNS resolver is absent (we exclude it on purpose).

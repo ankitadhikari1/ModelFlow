@@ -7,6 +7,9 @@ import java.nio.charset.StandardCharsets;
 import java.text.BreakIterator;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.UUID;
+import java.util.function.Predicate;
 import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -46,6 +49,37 @@ final class CommandLineEditor extends LineReaderImpl {
 	private int selected;
 	private final StringBuilder outputLine = new StringBuilder();
 	private String status = "";
+
+	private record ApprovalOption(String action, Predicate<Boolean> decide) {}
+	private final LinkedHashMap<UUID, ApprovalOption> approvals = new LinkedHashMap<>();
+	private int approvalChoice = -1;
+
+	void showApproval(UUID id, String action, Predicate<Boolean> decide) {
+		lock.lock();
+		try {
+			approvals.put(id, new ApprovalOption(action, decide));
+			if (approvals.size() == 1) presentApproval();
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	void closeApproval(UUID id) {
+		lock.lock();
+		try {
+			boolean visible = !approvals.isEmpty() && approvals.firstEntry().getKey().equals(id);
+			approvals.remove(id);
+			if (visible) presentApproval();
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	private void presentApproval() {
+		approvalChoice = -1;
+		if (!approvals.isEmpty()) printAbove(approvals.firstEntry().getValue().action());
+		redisplay(true);
+	}
 
 	CommandLineEditor(Terminal terminal, boolean color) throws IOException {
 		this(terminal, color, CommandLineEditor::writeClipboard);
@@ -90,6 +124,8 @@ final class CommandLineEditor extends LineReaderImpl {
 			bindScroll(keys, "chat-page-down", Capability.key_npage, "\033[6~", -1);
 			getWidgets().put("chat-toggle-diff", viewport::toggleVisibleDiff);
 			keys.bind(new Reference("chat-toggle-diff"), KeyMap.ctrl('X') + "d");
+			getWidgets().put("chat-toggle-tools", viewport::toggleVisibleTools);
+			keys.bind(new Reference("chat-toggle-tools"), KeyMap.ctrl('X') + "t");
 			keys.bind(new Reference(UP_LINE_OR_HISTORY), KeyMap.ctrl('P'));
 			keys.bind(new Reference(DOWN_LINE_OR_HISTORY), KeyMap.ctrl('N'));
 			if (terminal.hasMouseSupport()) {
@@ -311,6 +347,17 @@ final class CommandLineEditor extends LineReaderImpl {
 	}
 
 	boolean showDiff(TerminalDiff diff) {
+		return updateTranscript(() -> viewport.appendDiff(diff));
+	}
+
+	boolean showTools(TerminalToolCalls tools, int id, String name, com.chatbot.service.ToolActivity.Status status) {
+		return updateTranscript(() -> {
+			tools.update(id, name, status);
+			viewport.updateTools(tools);
+		});
+	}
+
+	private boolean updateTranscript(Runnable update) {
 		if (viewport == null) {
 			return false;
 		}
@@ -320,7 +367,7 @@ final class CommandLineEditor extends LineReaderImpl {
 				viewport.append(outputLine.toString());
 				outputLine.setLength(0);
 			}
-			viewport.appendDiff(diff);
+			update.run();
 			redisplay(true);
 			return true;
 		} finally {
@@ -415,6 +462,17 @@ final class CommandLineEditor extends LineReaderImpl {
 
 	@Override
 	protected boolean acceptLine() {
+		if (approvalMenu()) {
+			if (approvalChoice < 0 && getBuffer().length() > 0) return super.acceptLine();
+			if (approvalChoice >= 0) {
+				var active = approvals.firstEntry();
+				boolean approve = approvalChoice == 0;
+				approvalChoice = -1;
+				active.getValue().decide().test(approve);
+				closeApproval(active.getKey());
+			}
+			return true;
+		}
 		if (hasMenu()) {
 			SlashCommand command = insertSelection();
 			if (command.takesArgument()) {
@@ -425,6 +483,7 @@ final class CommandLineEditor extends LineReaderImpl {
 	}
 
 	private boolean completeSelection() {
+		if (approvalMenu()) return moveSelection(1);
 		if (!hasMenu()) {
 			return expandOrComplete();
 		}
@@ -445,6 +504,10 @@ final class CommandLineEditor extends LineReaderImpl {
 	}
 
 	private boolean moveSelection(int direction) {
+		if (approvalMenu()) {
+			approvalChoice = approvalChoice < 0 ? (direction > 0 ? 0 : 1) : 1 - approvalChoice;
+			return true;
+		}
 		if (!hasMenu()) {
 			if (viewport != null) {
 				// Some terminals translate a wheel gesture into cursor keys in the alternate screen.
@@ -458,13 +521,21 @@ final class CommandLineEditor extends LineReaderImpl {
 	}
 
 	private boolean dismissMenu() {
-		if (hasMenu()) {
+		if (approvalMenu()) {
+			approvalChoice = -1;
+		} else if (hasMenu()) {
 			dismissed = true;
 		}
 		return true;
 	}
 
+	private boolean approvalMenu() {
+		return !approvals.isEmpty() && commandPrompt;
+	}
+
 	private boolean hasMenu() {
+		if (approvalMenu()) return true;
+		approvalChoice = -1;
 		int height = getTerminal().getHeight();
 		if (!commandPrompt || (height > 0 && height <= reservedRows() + previewRows())) {
 			return false;
@@ -494,6 +565,17 @@ final class CommandLineEditor extends LineReaderImpl {
 	}
 
 	private AttributedString renderMenu() {
+		if (approvalMenu()) {
+			var menu = new AttributedStringBuilder();
+			for (int i = 0; i < 2; i++) {
+				boolean focused = approvalChoice == i;
+				appendRow(menu, (focused ? "  › " : "    ") + (i == 0 ? "Approve" : "Deny"),
+						focused ? selectedStyle : AttributedStyle.DEFAULT, getTerminal().getWidth());
+				menu.append('\n');
+			}
+			appendRow(menu, "  ↑/↓ select  ·  Enter confirm", AttributedStyle.DEFAULT, getTerminal().getWidth());
+			return menu.toAttributedString();
+		}
 		int height = getTerminal().getHeight();
 		int width = getTerminal().getWidth();
 		int limit = Math.min(matches.size(), height > 0

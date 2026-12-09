@@ -170,6 +170,31 @@ class TerminalViewportTest {
 	}
 
 	@Test
+	void toolCallsUpdateOneDisclosureAndKeepTheirOrderWhenFinishedOutOfOrder() {
+		Terminal terminal = mock(Terminal.class);
+		when(terminal.getSize()).thenReturn(new Size(60, 18));
+		when(terminal.writer()).thenReturn(new PrintWriter(new StringWriter()));
+		var viewport = new TerminalViewport(terminal, false);
+		var group = new TerminalToolCalls();
+		group.update(0, "findFiles", com.chatbot.service.ToolActivity.Status.REQUESTED);
+		viewport.updateTools(group);
+		group.update(1, "readTextFile", com.chatbot.service.ToolActivity.Status.RETURNED);
+		viewport.updateTools(group);
+		var collapsed = frame(viewport);
+		assertEquals(1, collapsed.buttons().size());
+		assertTrue(collapsed.rows().stream().anyMatch(row -> row.toString().contains("2 tool calls · 1 running")));
+		assertFalse(collapsed.rows().stream().anyMatch(row -> row.toString().contains("findFiles")));
+		assertTrue(viewport.toggleVisibleTools());
+		group.update(0, "findFiles", com.chatbot.service.ToolActivity.Status.FAILED);
+		viewport.updateTools(group);
+		var rows = frame(viewport).rows().stream().map(Object::toString).toList();
+		assertTrue(rows.contains("        findFiles · Failed"));
+		assertTrue(rows.indexOf("        readTextFile · Done") > rows.indexOf("        findFiles · Failed"));
+		assertTrue(viewport.toggleVisibleTools());
+		assertEquals(1, frame(viewport).buttons().size());
+	}
+
+	@Test
 	void keyboardTogglesDiffWithNoColor() {
 		Terminal terminal = mock(Terminal.class);
 		when(terminal.getSize()).thenReturn(new Size(60, 18));

@@ -107,6 +107,10 @@ public final class ChatRun {
 		publishTool(activity);
 	}
 
+	synchronized ToolActivity lastTool() {
+		return tools.isEmpty() ? null : tools.getLast();
+	}
+
 	private void publishTool(ToolActivity activity) {
 		onChange.run();
 		control.showToolActivity(activity);

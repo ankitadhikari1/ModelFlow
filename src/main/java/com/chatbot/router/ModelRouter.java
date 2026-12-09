@@ -62,6 +62,11 @@ public class ModelRouter {
 			Pattern.CASE_INSENSITIVE);
 	private static final Pattern ENGINEERING = Pattern.compile(
 			"\\b(?:design|implement|build|optimi[sz]e|migrate|analy[sz]e)\\b", Pattern.CASE_INSENSITIVE);
+	private static final Pattern BUILD_ARTIFACT = Pattern.compile(
+			"\\b(?:build|create|make|implement|develop)\\b", Pattern.CASE_INSENSITIVE);
+	private static final Pattern SOFTWARE_ARTIFACT = Pattern.compile(
+			"\\b(?:app|application|website|webpage|dashboard|calculator|web app|html.{0,24}css)\\b",
+			Pattern.CASE_INSENSITIVE);
 	private static final Pattern CONSTRAINT = Pattern.compile(
 			"\\b(?:distributed|concurren(?:t|cy)|latency|throughput|backward compatib\\w*|multi[- ]region|"
 			+ "race condition|fault[- ]toleran\\w*|then|across services)\\b", Pattern.CASE_INSENSITIVE);
@@ -231,7 +236,8 @@ public class ModelRouter {
 		}
 
 		boolean constrainedEngineering = ENGINEERING.matcher(message).find() && CONSTRAINT.matcher(message).find();
-		if (constrainedEngineering || STACK_OR_CODE_PATTERN.matcher(message).find() || complexIntentPattern.matcher(message).find()) {
+		boolean softwareBuild = BUILD_ARTIFACT.matcher(message).find() && SOFTWARE_ARTIFACT.matcher(message).find();
+		if (softwareBuild || constrainedEngineering || STACK_OR_CODE_PATTERN.matcher(message).find() || complexIntentPattern.matcher(message).find()) {
 			return ModelType.CLOUD_STRONG;
 		}
 

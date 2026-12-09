@@ -338,24 +338,20 @@ h1, h2, p { margin: 0; }
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.tool-activities { display: grid; gap: 4px; margin-block: 8px; }
+.tool-activities { margin-block: 8px; font-size: 13px; color: var(--muted); }
+.tool-activities > summary { cursor: pointer; width: fit-content; padding: 4px 0; }
+.tool-list { display: grid; gap: 4px; margin: 4px 0 0 6px; padding-left: 14px; border-left: 1px solid var(--line); }
 .tool-activity {
-  min-width: 0;
-  padding: 6px 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
   font-size: 13px;
 }
-.tool-activity summary { cursor: pointer; overflow-wrap: anywhere; }
-.tool-activity[data-status="FAILED"] summary { color: var(--error); }
-.tool-label { margin: 8px 0 3px; color: var(--muted); }
-.tool-activity pre {
-  margin: 0 0 6px;
-  max-height: 14rem;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
+.tool-name { overflow-wrap: anywhere; }
+.tool-status { font-size: 12px; }
+.tool-activity[data-status="FAILED"] .tool-status { color: var(--error); }
 .run-activity { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; line-height: 1.45; }
 .run-activity[data-active="true"]::before {
   content: "";

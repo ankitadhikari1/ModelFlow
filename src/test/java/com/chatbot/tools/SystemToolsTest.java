@@ -4,15 +4,35 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.chatbot.cli.ConsoleInput;
 
 @EnabledOnOs({OS.MAC, OS.LINUX})
 class SystemToolsTest {
+
+	@Test
+	void startsAndStopsOnlyManagedProcesses(@TempDir Path root) {
+		var tool = new SystemTools(new PathGuard(root.toString()), new ActionConfirmer(new ConsoleInput()) {
+			@Override
+			public boolean confirm(String action) {
+				return true;
+			}
+		});
+		assertTrue(tool.stopProcess(ProcessHandle.current().pid()).startsWith("ERROR"));
+		String result = tool.startProcess("sleep", List.of("30"), root.toString());
+		assertTrue(result.startsWith("Started process "), result);
+		long pid = Long.parseLong(result.substring("Started process ".length(), result.length() - 1));
+		assertEquals("Stopped process " + pid + ".", tool.stopProcess(pid));
+		assertTrue(tool.stopProcess(pid).startsWith("ERROR"));
+	}
 
 	@Test
 	void drainsAllOutputAndRetainsOnlyTheBoundedPrefix() throws Exception {

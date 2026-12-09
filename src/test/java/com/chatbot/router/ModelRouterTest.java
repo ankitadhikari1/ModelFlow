@@ -32,6 +32,7 @@ class ModelRouterTest {
 		assertEquals(ModelType.LOCAL, router.route("Define dependency injection", List.of(), ModelType.CLOUD_STRONG));
 		assertEquals(ModelType.CLOUD_FAST, router.route("Summarize this report: " + "observation ".repeat(90)));
 		assertEquals(ModelType.CLOUD_STRONG, router.route("Design a distributed rate limiter"));
+		assertEquals(ModelType.CLOUD_STRONG, router.route("make a calculator application on my Desktop inside Project One"));
 		assertEquals(0, laya.calls.get());
 		router.route("how do hummingbirds fly?", List.of(), ModelType.CLOUD_STRONG);
 		assertEquals(1, laya.calls.get());

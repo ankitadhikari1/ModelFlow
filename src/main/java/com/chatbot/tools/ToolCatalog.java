@@ -41,8 +41,9 @@ public final class ToolCatalog {
 
 	@Autowired
 	public ToolCatalog(DateTimeTools dateTime, FileTools files, SystemTools system, WebSearchTools web,
-			List<Entry> additionalTools, McpToolSource mcp) {
-		this(dateTime, files, system, web, additionalTools, mcp::entries);
+			List<Entry> additionalTools, McpToolSource mcp, NetworkTools network, InteractionTools interaction,
+			ReminderTools reminders) {
+		this(dateTime, files, system, web, additionalTools, mcp::entries, network, interaction, reminders);
 	}
 
 	public ToolCatalog(DateTimeTools dateTime, FileTools files, SystemTools system, WebSearchTools web,
@@ -51,11 +52,15 @@ public final class ToolCatalog {
 	}
 
 	ToolCatalog(DateTimeTools dateTime, FileTools files, SystemTools system, WebSearchTools web,
-			List<Entry> additionalTools, Supplier<List<Entry>> mcpEntries) {
+			List<Entry> additionalTools, Supplier<List<Entry>> mcpEntries, Object... extraNativeTools) {
 		this.mcpEntries = mcpEntries;
 		List<Entry> entries = new ArrayList<>(additionalTools);
-		for (ToolCallback callback : ToolCallbacks.from(dateTime, files, system, web)) {
-			entries.add(nativeEntry(callback, web));
+		var nativeTools = new ArrayList<Object>(List.of(dateTime, files, system, web, new MathTools()));
+		nativeTools.addAll(List.of(extraNativeTools));
+		InteractionTools interaction = Stream.of(extraNativeTools)
+				.filter(InteractionTools.class::isInstance).map(InteractionTools.class::cast).findFirst().orElse(null);
+		for (ToolCallback callback : ToolCallbacks.from(nativeTools.toArray())) {
+			entries.add(nativeEntry(callback, web, interaction));
 		}
 		Map<String, Entry> ids = new LinkedHashMap<>();
 		Map<String, Entry> names = new LinkedHashMap<>();
@@ -139,26 +144,44 @@ public final class ToolCatalog {
 				.collect(Collectors.toUnmodifiableSet());
 	}
 
-	private static Entry nativeEntry(ToolCallback callback, WebSearchTools web) {
+	private static Entry nativeEntry(ToolCallback callback, WebSearchTools web, InteractionTools interaction) {
 		return switch (callback.getToolDefinition().name()) {
 			case "getCurrentDateTime" -> nativeTool(callback, Category.DATE_TIME, "clock today timezone time now", true);
 			case "convertTimeZone" -> nativeTool(callback, Category.DATE_TIME, "convert timezone local offset timestamp", true);
+			case "calculate" -> nativeTool(callback, Category.MATH, "arithmetic decimal sum product quotient difference", true);
 			case "daysBetween" -> nativeTool(callback, Category.DATE_TIME, "duration elapsed difference interval calendar days", true);
 			case "calculateDate" -> nativeTool(callback, Category.DATE_TIME, "calendar days offset weekday schedule", true);
-			case "findFiles" -> nativeTool(callback, Category.CODE_SEARCH, "locate filename glob discover project files", true, Permission.ALLOWED_PATH);
-			case "searchCode" -> nativeTool(callback, Category.CODE_SEARCH, "references usage grep rg symbol method class source contents text project", true, Permission.ALLOWED_PATH);
+			case "findFiles" -> nativeTool(callback, Category.CODE_SEARCH, "search files locate filename glob discover project files", true, Permission.ALLOWED_PATH);
+			case "searchCode" -> nativeTool(callback, Category.CODE_SEARCH, "search file content references usage grep rg symbol method class source contents text project", true, Permission.ALLOWED_PATH);
 			case "listFolder" -> nativeTool(callback, Category.FILE_OPERATIONS, "list directory tree project structure explore files", true, Permission.ALLOWED_PATH);
 			case "readTextFile" -> nativeTool(callback, Category.FILE_OPERATIONS, "inspect view contents implementation source code logs", true, Permission.ALLOWED_PATH);
 			case "readFileLines" -> nativeTool(callback, Category.FILE_OPERATIONS, "snippet line range inspect view implementation source code", true, Permission.ALLOWED_PATH);
+			case "createDirectory" -> nativeTool(callback, Category.FILE_OPERATIONS, "mkdir new folder directory parents", false, Permission.ALLOWED_PATH);
+			case "getFileInfo" -> nativeTool(callback, Category.FILE_OPERATIONS, "stat metadata exists size modified verify", true, Permission.ALLOWED_PATH);
+			case "moveFile" -> nativeTool(callback, Category.FILE_OPERATIONS, "move rename relocate", false, Permission.ALLOWED_PATH, Permission.APPROVAL);
+			case "copyFile" -> nativeTool(callback, Category.FILE_OPERATIONS, "copy duplicate file backup", false, Permission.ALLOWED_PATH);
 			case "createFile" -> nativeTool(callback, Category.FILE_OPERATIONS, "write new save generate create", false, Permission.ALLOWED_PATH, Permission.APPROVAL_ON_OVERWRITE);
 			case "editFile" -> nativeTool(callback, Category.FILE_OPERATIONS, "patch modify change fix replace update code", false, Permission.ALLOWED_PATH);
 			case "appendToFile" -> nativeTool(callback, Category.FILE_OPERATIONS, "add append insert text code end bottom existing file", false, Permission.ALLOWED_PATH);
-			case "replaceFile" -> nativeTool(callback, Category.FILE_OPERATIONS, "overwrite rewrite clear replace entire whole contents file", false, Permission.ALLOWED_PATH, Permission.APPROVAL);
+			case "replaceFile" -> nativeTool(callback, Category.FILE_OPERATIONS, "overwrite rewrite clear replace entire whole contents file", false, Permission.ALLOWED_PATH, Permission.APPROVAL_ON_OVERWRITE);
 			case "deleteFile" -> nativeTool(callback, Category.FILE_OPERATIONS, "remove trash erase delete", false, Permission.ALLOWED_PATH, Permission.APPROVAL);
+			case "permanentlyDeleteFile" -> nativeTool(callback, Category.FILE_OPERATIONS, "permanent irreversible erase delete file bypass trash", false, Permission.ALLOWED_PATH, Permission.APPROVAL);
+			case "deleteFolder" -> nativeTool(callback, Category.FILE_OPERATIONS, "rmdir remove delete empty folder directory", false, Permission.ALLOWED_PATH, Permission.APPROVAL);
 			case "getSystemInfo" -> nativeTool(callback, Category.SYSTEM, "home cwd working directory environment os platform", true);
 			case "openPath" -> nativeTool(callback, Category.SYSTEM, "open view finder file folder", false, Permission.ALLOWED_PATH);
 			case "runApplication" -> nativeTool(callback, Category.SYSTEM, "launch start app application program", false);
 			case "runCommand" -> nativeTool(callback, Category.TERMINAL, "execute shell terminal command git status diff test tests build maven gradle", false, Permission.ALLOWED_PATH, Permission.APPROVAL);
+			case "startProcess" -> nativeTool(callback, Category.SYSTEM, "process management start background program executable", false, Permission.ALLOWED_PATH, Permission.APPROVAL);
+			case "stopProcess" -> nativeTool(callback, Category.SYSTEM, "process management stop terminate PID background program", false, Permission.APPROVAL);
+			case "sendRequest" -> nativeTool(callback, Category.WEB, "networking HTTP REST API get post put patch delete request webhook", false, Permission.APPROVAL);
+			case "downloadFile" -> nativeTool(callback, Category.WEB, "networking download save URL file HTTP internet", false, Permission.ALLOWED_PATH, Permission.APPROVAL);
+			case "promptUser" -> nativeTool(callback, Category.OTHER, "ask user question clarify prompt input", false);
+			case "confirmWithUser" -> nativeTool(callback, Category.OTHER, "ask user confirmation yes no approve", false, Permission.APPROVAL);
+			case "sendNotification" -> nativeTool(callback, Category.SYSTEM, "send local desktop notification alert message", false);
+			case "copyToClipboard", "pasteFromClipboard" -> new Entry("native/" + callback.getToolDefinition().name(),
+					Category.SYSTEM, "native", "host system clipboard copy paste text", callback,
+					interaction::clipboardAvailable, Set.of(Permission.APPROVAL), false);
+			case "scheduleTask" -> nativeTool(callback, Category.DATE_TIME, "schedule task reminder future alarm notification", false, Permission.APPROVAL);
 			case "webSearch" -> new Entry("native/webSearch", Category.WEB, "native", "internet news research current online",
 					callback, web::isConfigured, Set.of(), true);
 			default -> throw new IllegalArgumentException("Missing catalog metadata for " + callback.getToolDefinition().name());
@@ -172,7 +195,7 @@ public final class ToolCatalog {
 	}
 
 	public enum Category {
-		DATE_TIME, CODE_SEARCH, FILE_OPERATIONS, SYSTEM, TERMINAL, WEB, MCP, OTHER
+		DATE_TIME, MATH, CODE_SEARCH, FILE_OPERATIONS, SYSTEM, TERMINAL, WEB, MCP, OTHER
 	}
 
 	public enum Permission {
