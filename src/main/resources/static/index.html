@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f8f8f4">
+  <title>ModelFlow</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/companion.css">
+  <script src="/companion.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><img src="/icon-192.png" alt="" width="34" height="34">ModelFlow</div>
+    <nav id="actions" class="actions" aria-label="Workspace" hidden>
+      <button id="recents-toggle" class="quiet mobile-only" type="button" aria-controls="recents" aria-expanded="false">Chats</button>
+      <button id="approvals-toggle" class="quiet approvals-toggle" type="button">
+        <span>Approvals</span><span id="approval-count" class="count" hidden></span>
+      </button>
+      <button id="sign-out" class="quiet" type="button">Sign out</button>
+    </nav>
+  </header>
+
+  <main id="connect" class="connect" hidden>
+    <form id="pair" class="pair-card">
+      <img class="pair-mark" src="/icon-192.png" alt="" width="52" height="52">
+      <h1>Connect to ModelFlow</h1>
+      <p>Enter the access token from ModelFlow on your Mac.</p>
+      <label for="token">Access token</label>
+      <input id="token" type="password" required autocomplete="off" autocapitalize="none" spellcheck="false">
+      <button class="primary" type="submit">Connect</button>
+      <p id="pair-error" class="form-error" role="alert" hidden></p>
+    </form>
+  </main>
+
+  <div id="workspace" class="workspace" hidden>
+    <aside id="recents" class="recents" aria-labelledby="recents-title">
+      <button id="new-chat" class="primary new-chat" type="button"><span aria-hidden="true">＋</span> New chat</button>
+      <h2 id="recents-title">Recent chats</h2>
+      <p id="no-recents" class="side-empty" hidden>Saved conversations appear here.</p>
+      <ul id="session-list" class="session-list"></ul>
+    </aside>
+
+    <main id="conversation" class="conversation">
+      <header class="conversation-head">
+        <h1 id="chat-title" tabindex="-1">New chat</h1>
+        <span id="routing-status" class="routing-status" hidden></span>
+        <span id="run-status" class="run-status" role="status" hidden></span>
+        <button id="stop-run" class="quiet stop-run" type="button" hidden>Stop</button>
+      </header>
+      <p id="workspace-status" class="workspace-status" role="status" hidden></p>
+      <div id="transcript" class="transcript" role="region" aria-label="Conversation transcript" tabindex="0">
+        <div id="empty-chat" class="empty-chat">
+          <img src="/icon-192.png" alt="" width="58" height="58">
+          <h2>Start a conversation</h2>
+          <p>Send a message or open a recent chat.</p>
+        </div>
+        <div id="messages" class="messages"></div>
+        <div id="live-messages" class="messages"></div>
+      </div>
+      <form id="composer" class="composer">
+        <label class="sr-only" for="message">Message</label>
+        <textarea id="message" placeholder="Message ModelFlow" rows="1" maxlength="64000" required></textarea>
+        <button class="primary send" type="submit" aria-label="Send message">
+          <span>Send</span><span class="send-arrow" aria-hidden="true">↑</span>
+        </button>
+      </form>
+    </main>
+  </div>
+
+  <dialog id="approvals-dialog" class="approvals" aria-labelledby="approvals-title">
+    <header class="dialog-head">
+      <h2 id="approvals-title">Pending approvals</h2>
+      <form method="dialog"><button class="quiet" type="submit" autofocus>Close</button></form>
+    </header>
+    <p id="approval-feedback" class="approval-feedback" role="status" hidden></p>
+    <p id="no-approvals" class="no-approvals">No pending approvals.</p>
+    <div id="approval-list"></div>
+  </dialog>
+
+  <noscript><p class="no-script">Turn on JavaScript in Safari to use ModelFlow.</p></noscript>
+</body>
+</html>

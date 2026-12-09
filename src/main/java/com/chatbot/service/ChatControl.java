@@ -21,6 +21,7 @@ public final class ChatControl {
 	private volatile boolean actionStarted;
 	private boolean finished;
 	private Thread owner;
+	private volatile ChatRun run;
 
 	public ChatControl() {
 		this(null);
@@ -62,8 +63,9 @@ public final class ChatControl {
 		return actionStarted;
 	}
 
-	synchronized void start() {
+	synchronized void start(ChatRun run) {
 		checkCancelled();
+		this.run = run;
 		owner = Thread.currentThread();
 	}
 
@@ -123,7 +125,7 @@ public final class ChatControl {
 					actionStarted |= changesState;
 				}
 				try {
-					return delegate.call(input, context);
+					return run.withToolContext(() -> delegate.call(input, context));
 				} finally {
 					synchronized (ChatControl.this) {
 						toolThreads.remove(thread);

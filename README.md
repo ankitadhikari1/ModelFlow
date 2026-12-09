@@ -170,6 +170,131 @@ curl -f http://127.0.0.1:8001/health
 ./mvnw spring-boot:run
 ```
 
+### Remote API
+
+Run the terminal and API in the same ModelFlow process so they share active chats and approvals.
+Generate a random bearer token once with `openssl rand -hex 32` and keep it in your password manager or
+Git-ignored `.env` as `MODELFLOW_REMOTE_TOKEN`. Start ModelFlow with the profile enabled.
+
+```bash
+SPRING_PROFILES_ACTIVE=remote ./ModelFlow.command
+```
+
+ModelFlow listens at `http://127.0.0.1:8765`. Open that address on the Mac to use the companion or check the
+API from the command line. API clients send the token in the `Authorization: Bearer <token>` header.
+If the token is exported in the client shell, check local access with the following command.
+
+```bash
+curl -fsS -H "Authorization: Bearer ${MODELFLOW_REMOTE_TOKEN}" http://127.0.0.1:8765/api/sessions
+```
+
+| Method and path | Behavior |
+| --- | --- |
+| `POST /api/sessions` | Create a saved session and return its `id`. |
+| `GET /api/sessions` | List sessions in order of most recent activity. |
+| `GET /api/sessions/{id}` | Load a session, its completed `turns`, and current or recent run status. |
+| `GET /api/sessions/latest` | Get the most recent chat's `id` and short `title` for the Watch. |
+| `POST /api/sessions/with-message` | Create a chat and queue its first `message` in a single request. |
+| `POST /api/sessions/{id}/messages` | Submit a JSON object with a `message` string and get a run `id`. |
+| `GET /api/runs/{id}` | Poll run status and retrieve the completed `reply`. |
+| `GET /api/approvals` | List pending approvals with their exact action, expiry, and session and run IDs. |
+| `POST /api/approvals/{id}/decision` | Send a JSON object with `decision` set to `approve` or `reject`. |
+
+Messages in the same session run in order. Use `/history` and `/resume <id>` in the terminal to continue a
+conversation created through the API. In the remote profile, an interactive terminal shows the request
+ID and accepts `approve <id>` or `deny <id>`. The API can answer the same request. Piped terminal input
+uses the sequential `[y/N]` prompt for terminal-originated requests.
+
+Approvals expire after five minutes by default. Set `CHATBOT_REMOTE_APPROVAL_TIMEOUT` to change this.
+A repeated decision gets `409` while the resolved request is being released or `404` after it leaves the
+pending list. Active runs and approvals exist in memory. After a restart, use the saved transcript to
+continue the conversation.
+
+### iPhone companion
+
+Use a private HTTPS proxy on the Mac to reach the loopback server from your phone. If you use
+Tailscale, sign in on both devices and run the following command on the Mac.
+
+```bash
+tailscale serve --bg http://127.0.0.1:8765
+```
+
+1. Open the HTTPS address printed by Tailscale Serve in Safari on your iPhone.
+2. Tap **Share → Add to Home Screen** and enable **Open as Web App** if Safari offers it.
+3. Open ModelFlow and paste the access token from your Mac. Tap **Chats** to start a new chat or open
+   a recent one. Tap **Approvals** to review the exact action and choose **Approve once** or **Reject**.
+
+The terminal and browser share the active conversation. When you select a chat or send a message on
+either device, the other follows along. Both show replies as they arrive, and either can answer the
+same approval request. See the [browser setup guide](mobile%20setup.md) for a device test.
+
+The browser uses an HttpOnly session cookie. It can reconnect to the same chat while ModelFlow is
+running. Pair again after restarting the server. Keep the Mac awake and connected when using the companion.
+[Tailscale Serve documentation](https://tailscale.com/docs/features/tailscale-serve) ·
+[Apple's Home Screen web app guide](https://support.apple.com/en-az/guide/iphone/iphea86e5236/26/ios/26)
+
+### Apple Watch shortcuts
+
+1. Import [New ModelFlow Chat](watch-shortcuts/New%20ModelFlow%20Chat.shortcut) and
+   [Continue ModelFlow Chat](watch-shortcuts/Continue%20ModelFlow%20Chat.shortcut) into Shortcuts on
+   your iPhone or your synced Mac. The signed files contain placeholders.
+2. Edit the first two **Text** actions in each shortcut. Enter your private HTTPS address without a
+   trailing slash in the first action and your ModelFlow access token in the second. The shortcuts
+   send the token in an authorization header.
+3. In each shortcut's **Details**, turn on **Show on Apple Watch**. Run each once on your iPhone to
+   allow access to your Mac's address, then try it from Shortcuts on the Watch.
+
+**New ModelFlow Chat** takes a dictated message and starts a fresh conversation. **Continue ModelFlow
+Chat** shows the most recent chat's title and sends your dictated follow-up to that chat. The shortcut
+confirms when the message is queued. Open the iPhone companion to read the reply and handle approvals.
+
+Check the HTTPS address on the Watch using the networks you expect to use, especially if the iPhone
+connects through a VPN.
+[Apple's guide to Watch shortcuts](https://support.apple.com/en-euro/guide/watch/apd99050d435/watchos)
+
+To rebuild the placeholder files from source, run
+`python3 scripts/build_watch_shortcuts.py /tmp/modelflow-shortcuts --sign` on a Mac.
+
+### Push approvals on iPhone and Apple Watch
+
+The [native iPhone companion](ios/ModelFlow.xcodeproj) adds approval alerts through Apple Push
+Notification service (APNs). It uses the same private HTTPS address and access token as the web app.
+The paired iPhone can submit a background decision tapped on a forwarded Watch notification. Apple
+routes the alert according to which device is active and its notification settings.
+[Apple's watchOS notification actions guide](https://developer.apple.com/documentation/watchos-apps/adding-actions-to-notifications-on-watchos)
+
+1. Install Xcode and sign in with an Apple Developer team that can provision Push Notifications.
+   Set `MODELFLOW_BUNDLE_ID` and `DEVELOPMENT_TEAM` in [ModelFlow.xcconfig](ios/ModelFlow.xcconfig).
+   Use a unique bundle ID. Set `MODELFLOW_APP_ID_PREFIX` if your team uses an App ID prefix that differs
+   from its team ID. Open the project, select the **ModelFlow** scheme and a physical iPhone, and run
+   the Debug build. The app target needs Push Notifications and both targets need the shared Keychain group.
+2. Create an APNs signing key for the app in your Apple Developer account. Keep the downloaded `.p8`
+   outside the repository, and add these settings to the Git-ignored `.env` on the Mac.
+   [Apple's guide to APNs provider tokens](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns)
+
+   ```properties
+   MODELFLOW_APNS_ENABLED=true
+   MODELFLOW_APNS_TEAM_ID=YOURTEAMID
+   MODELFLOW_APNS_KEY_ID=YOURAPNSKEY
+   MODELFLOW_APNS_KEY_FILE=/path/to/AuthKey_YOURAPNSKEY.p8
+   MODELFLOW_APNS_TOPIC=com.yourname.modelflow
+   MODELFLOW_APNS_ENVIRONMENT=sandbox
+   ```
+
+   The APNs topic matches the iPhone app bundle ID. Use `sandbox` for a development-signed Debug build
+   and `production` for a TestFlight or distribution build with the production push entitlement.
+3. Restart ModelFlow with the `remote` profile. Open the native app on your iPhone, connect to the
+   private HTTPS address, and tap **Enable or retry alerts**. Allow notifications, then check that
+   ModelFlow notifications are mirrored in the Watch app on your iPhone.
+4. Ask ModelFlow to overwrite a disposable test file. Try **Reject** on the phone and then **Approve Once**
+   on the Watch for a fresh request. The paired iPhone must be able to reach the Mac to send the decision.
+
+APNs carries a generic alert and encrypted previews for short, single-line actions. The iPhone
+notification extension decrypts the exact preview before exposing **Approve Once**. Open the iPhone
+approval inbox to review longer actions or alerts with unavailable previews. Every decision is tied
+to its original request ID and expires with that request.
+[Apple's notification service extension guide](https://developer.apple.com/documentation/usernotifications/modifying-content-in-newly-delivered-notifications)
+
 ---
 
 ## CLI Commands

@@ -1,0 +1,23 @@
+spring:
+  main:
+    web-application-type: servlet
+  mvc:
+    async:
+      request-timeout: 310s
+
+server:
+  address: 127.0.0.1
+  port: 8765
+
+chatbot:
+  remote:
+    token: ${MODELFLOW_REMOTE_TOKEN:}
+    approval-timeout: 5m
+    apns:
+      enabled: ${MODELFLOW_APNS_ENABLED:false}
+      team-id: ${MODELFLOW_APNS_TEAM_ID:}
+      key-id: ${MODELFLOW_APNS_KEY_ID:}
+      key-file: ${MODELFLOW_APNS_KEY_FILE:}
+      topic: ${MODELFLOW_APNS_TOPIC:}
+      environment: ${MODELFLOW_APNS_ENVIRONMENT:sandbox}
+      devices-file: ${MODELFLOW_APNS_DEVICES_FILE:history/push-devices.json}

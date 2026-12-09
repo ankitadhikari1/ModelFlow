@@ -76,13 +76,17 @@ public class SessionHistory {
 			try {
 				Session session = read(file);
 				sessions.add(new Summary(session.id(), Instant.ofEpochMilli(session.updatedAtMillis()),
-						session.turns().getFirst().user()));
+						firstMessage(session.turns())));
 			} catch (IOException exception) {
 				log.warn("Could not read session history file {}", file.getFileName());
 			}
 		}
 		sessions.sort(Comparator.comparing(Summary::updatedAt).reversed().thenComparing(Summary::id));
 		return sessions;
+	}
+
+	static String firstMessage(List<Turn> turns) {
+		return turns.isEmpty() ? "" : turns.getFirst().user();
 	}
 
 	ArchivedUsage archivedUsage() throws IOException {
@@ -94,6 +98,9 @@ public class SessionHistory {
 		for (Path file : sessionFiles()) {
 			try {
 				Session session = read(file);
+				if (session.turns().isEmpty()) {
+					continue;
+				}
 				sessions++;
 				// A fork stores its shared context for resume. Those requests belong to the original session.
 				List<Turn> ownTurns = session.turns().subList(session.inheritedTurns(), session.turns().size());
@@ -143,8 +150,7 @@ public class SessionHistory {
 
 	private Session read(Path path) throws IOException {
 		Session session = json.readValue(path.toFile(), Session.class);
-		if (session == null || !path.getFileName().toString().equals(session.id() + ".json")
-				|| session.turns().isEmpty()) {
+		if (session == null || !path.getFileName().toString().equals(session.id() + ".json")) {
 			throw new IOException("Invalid session file " + path.getFileName());
 		}
 		return session;

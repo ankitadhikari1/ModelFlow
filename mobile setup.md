@@ -1,0 +1,64 @@
+# ModelFlow mobile setup
+
+Your Mac hosts ModelFlow and opens the terminal chat. The terminal and website share one active conversation. You can start a chat, reopen a saved conversation, send messages, and respond to approval requests from either device.
+
+## 1. Set the access token on your Mac
+
+Use the existing `MODELFLOW_REMOTE_TOKEN` in the repository’s `.env`. If you need to create one, run this command and copy the output.
+
+```bash
+openssl rand -hex 32
+```
+
+Save it as `MODELFLOW_REMOTE_TOKEN` in `.env`. If you previously enabled native push alerts, set `MODELFLOW_APNS_ENABLED=false` for this browser setup.
+
+## 2. Start the terminal chat and website together
+
+If the browser-only instance is running from an earlier setup, stop it in its launch window first. Remove `CHATBOT_CLI_ENABLED=false` if you saved that setting. Open Terminal on the Mac, run the following commands, and leave the window open.
+
+```bash
+cd ~/Desktop/DecisionDrivenChatbot
+SPRING_PROFILES_ACTIVE=remote ./ModelFlow.command
+```
+
+Check that the ModelFlow chat prompt appears in Terminal. On the same Mac, open `http://127.0.0.1:8765` and check that the **Connect to ModelFlow** page loads. [ModelFlow remote API settings](README.md#remote-api)
+
+## 3. Open the website from your phone
+
+1. Install and connect Tailscale on the Mac and on the device you’ll use to open the website. Join the same Tailscale network on both devices.
+2. In a second Terminal tab on the Mac, start a private HTTPS proxy to ModelFlow.
+
+   ```bash
+   tailscale serve --bg http://127.0.0.1:8765
+   ```
+
+   Follow any prompt to enable HTTPS. If Terminal can’t find `tailscale` after you install the Mac app, use `/Applications/Tailscale.app/Contents/MacOS/Tailscale` in its place. [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) · [Tailscale CLI on macOS](https://tailscale.com/docs/reference/tailscale-cli?tab=macos)
+3. Copy the `https://…ts.net` address printed by Tailscale. Open it in your phone’s browser, enter your ModelFlow access token, and tap **Connect**. In Safari, you can optionally add the website to your Home Screen from the Share menu.
+
+## 4. Use the shared chat from either device
+
+- Tap **Chats → New chat** or choose from **Recent chats** on your phone. The terminal switches to the same chat. From the terminal, run `/new` to start a fresh chat or use `/history` to find a saved chat ID, then run `/resume <id>` to open it on both devices.
+- Send a message from either device. Both show the message and reply as it arrives. A request that needs permission shows **Waiting for approval** in the browser and displays its approval ID in the terminal.
+- Tap **Approvals**, read the action, and choose **Approve once** or **Reject**. You can also type `approve <id>` or `deny <id>` in the terminal. The first valid decision wins. Pending requests expire after five minutes by default.
+- Tap **Stop** in the browser or press **Ctrl+C** in the terminal to stop the current request. A reply stays with the chat where it started if you change chats while it is running.
+- You can close the browser and reopen the conversation later. ModelFlow keeps working on the Mac. Make sure the Mac stays awake, online, and running ModelFlow.
+
+## 5. Verify that chats and approvals sync both ways
+
+To test with a disposable file, run these commands in the second Terminal tab on the Mac.
+
+```bash
+modelflow_test_file=$(mktemp "$HOME/Desktop/mf-approval.XXXXXX")
+printf 'original\n' > "$modelflow_test_file"
+printf '%s\n' "$modelflow_test_file"
+```
+
+Send this prompt in the **phone browser**, using the full file path printed on the Mac.
+
+> Use your `createFile` tool to overwrite `<the full path>` with the text `browser-approved`. Ask for my approval before changing it.
+
+1. Check that the phone’s message and the approval prompt appear in the Mac terminal. Tap **Reject** in the browser, then check that the rejection appears in the terminal. In the second Terminal tab, run `cat "$modelflow_test_file"` and confirm that it still says `original`.
+2. Send the same prompt again. In the ModelFlow terminal, type `approve <id>` with the ID shown for the new request. Confirm that the request disappears from **Approvals** on your phone and that the file now says `browser-approved`.
+3. Send a follow-up from the Mac terminal. Confirm that the message and reply appear on your phone as the reply streams.
+4. Start a new chat on your phone and watch the terminal switch. Use `/history` and `/resume <id>` in the terminal to reopen the test chat, then confirm that the browser switches back.
+5. If you plan to connect away from home, repeat the browser test with Wi-Fi turned off on your phone and Tailscale connected over cellular.

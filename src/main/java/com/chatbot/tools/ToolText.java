@@ -1,5 +1,7 @@
 package com.chatbot.tools;
 
+import com.chatbot.service.ChatRun;
+
 /** Small helpers shared by the tool classes. */
 public final class ToolText {
 
@@ -39,6 +41,10 @@ public final class ToolText {
 
 	/** Shows the user what the agent is doing with a bold verb and detail. */
 	public static void announce(String action, String detail) {
+		ChatRun run = ChatRun.currentToolRun();
+		if (run != null && !run.terminal()) {
+			return;
+		}
 		OutputListener active = listener;
 		if (active != null) {
 			active.announce(action, detail);

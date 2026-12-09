@@ -10,10 +10,12 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 import org.jline.reader.UserInterruptException;
@@ -41,11 +43,65 @@ import com.chatbot.tools.WebSearchTools;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Sinks;
 
 class InteractiveChatTest {
 
 	@TempDir
 	Path directory;
+
+	@Test
+	void aStaleApprovalCommandCannotAnswerADifferentRequest() {
+		TestConsole console = new TestConsole();
+		UUID closed = UUID.randomUUID();
+		UUID pending = UUID.randomUUID();
+		AtomicInteger decisions = new AtomicInteger();
+		console.showSharedApproval(closed, "First action", approved -> true);
+		console.showSharedApproval(pending, "Second action", approved -> decisions.incrementAndGet() == 1);
+		console.finishSharedApproval(closed, false);
+
+		assertTrue(console.answerApproval("approve " + closed));
+		assertTrue(console.answerApproval("approve"));
+		assertEquals(0, decisions.get());
+		assertTrue(console.answerApproval("approve " + pending));
+		assertEquals(1, decisions.get());
+	}
+
+	@Test
+	void displaysTheBrowserTurnLiveAndKeepsQueuedTerminalMessagesInTheirOriginalChat() throws Exception {
+		TestConsole console = new TestConsole();
+		Sinks.One<ChatResponse> tail = Sinks.one();
+		ChatService chat = chat(console, prompt -> prompt.getUserMessage().getText().equals("From browser")
+				? answer("Browser partial\n").concatWith(tail.asMono()) : answer("Terminal reply"));
+		try (TerminalRun ignored = run(chat, console)) {
+			assertTrue(console.ready.await(5, TimeUnit.SECONDS));
+			UUID original = chat.createWorkspaceSession();
+			console.awaitNotice("New chat selected from the browser.");
+			chat.submitMessage(original, "From browser");
+			console.awaitNotice("Message from the browser");
+			console.awaitOutput("Browser partial");
+
+			console.send("From terminal");
+			long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+			while (chat.sessionRuns(original).size() < 2 && System.nanoTime() < deadline) {
+				Thread.sleep(20);
+			}
+			assertEquals(2, chat.sessionRuns(original).size());
+			console.send("Queued in original");
+			console.awaitNotice("Queued 1 request.");
+			UUID next = chat.createWorkspaceSession();
+			assertEquals(next, chat.activeSessionId());
+			tail.tryEmitEmpty();
+
+			console.awaitOutput("Terminal reply");
+			console.awaitOutput("Terminal reply");
+			assertEquals(List.of("From browser", "From terminal", "Queued in original"),
+					chat.sessionTurns(original).stream().map(SessionHistory.Turn::user).toList());
+			assertTrue(chat.sessionTurns(next).isEmpty());
+		} finally {
+			tail.tryEmitEmpty();
+		}
+	}
 
 	@Test
 	void plainCorrectionRedirectsBeforeAnAlreadyQueuedTask() throws Exception {
@@ -192,6 +248,8 @@ class InteractiveChatTest {
 	private static final class TestConsole extends ConsoleInput {
 		private final BlockingQueue<Object> input = new LinkedBlockingQueue<>();
 		private final BlockingQueue<String> notices = new LinkedBlockingQueue<>();
+		private final BlockingQueue<String> output = new LinkedBlockingQueue<>();
+		private final CountDownLatch ready = new CountDownLatch(1);
 
 		TestConsole() {
 			super(InputStream.nullInputStream());
@@ -207,18 +265,26 @@ class InteractiveChatTest {
 			}
 		}
 
+		void awaitOutput(String text) throws InterruptedException {
+			StringBuilder buffer = new StringBuilder();
+			while (buffer.indexOf(text) < 0) {
+				buffer.append(next(output));
+			}
+		}
+
 		@Override
 		boolean openInteractive() {
 			return true;
 		}
 
 		@Override
-		boolean hasLineEditor() {
+		public boolean hasLineEditor() {
 			return true;
 		}
 
 		@Override
 		void print(String text) {
+			output.add(text);
 		}
 
 		@Override
@@ -229,6 +295,7 @@ class InteractiveChatTest {
 
 		@Override
 		String readChatLine(String prompt) {
+			ready.countDown();
 			try {
 				Object line = input.take();
 				if (line instanceof UserInterruptException exception) {

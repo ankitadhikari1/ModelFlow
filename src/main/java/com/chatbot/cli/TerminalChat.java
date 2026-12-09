@@ -18,7 +18,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntSupplier;
 import java.util.regex.Pattern;
 
@@ -101,6 +103,7 @@ public class TerminalChat implements CommandLineRunner {
 	private int messageCount;
 	private volatile boolean waitingForInput;
 	private volatile Turn activeTurn;
+	private volatile BrowserTerminalView browserTerminal;
 
 	@Value("${chatbot.cli.enabled:true}")
 	private boolean cliEnabled = true;
@@ -167,6 +170,10 @@ public class TerminalChat implements CommandLineRunner {
 		}
 		boolean interactive = console.openInteractive();
 		printHeader(interactive);
+		if (interactive && chatService != null) {
+			browserTerminal = new BrowserTerminalView();
+			chatService.setBrowserView(browserTerminal);
+		}
 		if (memoryService != null) {
 			memoryService.setOnSaved(this::onMemorySaved);
 		}
@@ -179,6 +186,11 @@ public class TerminalChat implements CommandLineRunner {
 			}
 		} finally {
 			waitingForInput = false;
+			if (browserTerminal != null) {
+				chatService.setBrowserView(null);
+				browserTerminal.close();
+				browserTerminal = null;
+			}
 			if (memoryService != null) {
 				memoryService.setOnSaved(null);
 			}
@@ -267,7 +279,7 @@ public class TerminalChat implements CommandLineRunner {
 
 	private boolean execute(Input input, ChatControl control) {
 		if (input.generatesReply()) {
-			respond(input.text(), "/team".equals(input.command()), control);
+			respond(input.sessionId(), input.text(), "/team".equals(input.command()), control);
 			return true;
 		}
 		return handleCommand(input.command(), input.text());
@@ -279,13 +291,17 @@ public class TerminalChat implements CommandLineRunner {
 		}
 	}
 
-	private record Input(String command, String text, ModelType preferredModel) {
+	private record Input(String command, String text, ModelType preferredModel, UUID sessionId) {
 		Input(String command, String text) {
-			this(command, text, null);
+			this(command, text, null, null);
 		}
 
 		boolean generatesReply() {
 			return command == null || ("/team".equals(command) && !text.isBlank());
+		}
+
+		boolean selectsSession() {
+			return "/new".equals(command) || "/clear".equals(command) || "/resume".equals(command);
 		}
 	}
 
@@ -306,6 +322,11 @@ public class TerminalChat implements CommandLineRunner {
 
 		synchronized void enqueue(Input input) {
 			boolean queued = busy();
+			if (input.generatesReply() && chatService != null
+					&& (active == null || !active.input().selectsSession())
+					&& pending.stream().noneMatch(Input::selectsSession)) {
+				input = new Input(input.command(), input.text(), input.preferredModel(), chatService.retainActiveSession());
+			}
 			pending.addLast(input);
 			if (queued) {
 				notice("Queued " + pending.size() + (pending.size() == 1 ? " request." : " requests."));
@@ -342,16 +363,21 @@ public class TerminalChat implements CommandLineRunner {
 			Input original = active.input();
 			ModelType model = active.control().selectedModel();
 			if (active.control().actionStarted()) {
-				pending.addFirst(new Input(original.command(), text, model));
+				pending.addFirst(new Input(original.command(), text, model, original.sessionId()));
 				notice("Redirecting with your new instruction. The previous task may have already run a tool.");
 			} else {
-				pending.addFirst(new Input(original.command(), original.text() + "\n\nUpdated direction:\n" + text, model));
+				pending.addFirst(new Input(original.command(), original.text() + "\n\nUpdated direction:\n" + text,
+						model, original.sessionId()));
 				notice("Redirecting the current task.");
 			}
 			return true;
 		}
 
 		synchronized void stop() {
+			if (chatService != null && chatService.cancelActiveBrowserRun()) {
+				notice("Stopping the browser request.");
+				return;
+			}
 			if (active != null && active.input().generatesReply() && active.control().cancel()) {
 				notice("Stopping the current task.");
 			}
@@ -420,6 +446,7 @@ public class TerminalChat implements CommandLineRunner {
 		case "/clear":
 		case "/new":
 			chatService.clearHistory();
+			hideBrowserReply();
 			printSuccess("Started a new conversation.");
 			console.println();
 			return true;
@@ -460,7 +487,7 @@ public class TerminalChat implements CommandLineRunner {
 			String spoken = listen();
 			if (spoken != null) {
 				printUserMessage(spoken);
-				respond(spoken, false, new ChatControl());
+				respond(null, spoken, false, new ChatControl());
 			}
 			return true;
 
@@ -503,6 +530,9 @@ public class TerminalChat implements CommandLineRunner {
 			}
 			for (SessionHistory.Summary session : sessions) {
 				String preview = session.firstMessage().replaceAll("[\\p{Cc}\\p{Z}]+", " ").strip();
+				if (preview.isEmpty()) {
+					preview = "New chat";
+				}
 				if (preview.codePointCount(0, preview.length()) > 48) {
 					preview = preview.substring(0, preview.offsetByCodePoints(0, 48)) + "…";
 				}
@@ -522,21 +552,30 @@ public class TerminalChat implements CommandLineRunner {
 		}
 		try {
 			List<SessionHistory.Turn> turns = chatService.resumeSession(id.strip());
+			hideBrowserReply();
 			printSuccess("Resumed session " + id.strip() + ".");
 			console.println();
-			for (SessionHistory.Turn turn : turns) {
-				printUserMessage(transcriptText(turn.user()));
-				MarkdownWriter answer = newAnswerWriter();
-				answer.write(transcriptText(turn.assistant()));
-				answer.finish();
-				printRequestUsage(turn.usage());
-				console.println();
-			}
+			printTurns(turns);
 		} catch (IllegalArgumentException exception) {
 			printError(exception.getMessage());
 		} catch (IOException exception) {
 			printError("Could not open that session. " + exception.getMessage());
 		}
+	}
+
+	private void printTurns(List<SessionHistory.Turn> turns) {
+		for (SessionHistory.Turn turn : turns) {
+			printUserMessage(transcriptText(turn.user()));
+			printBrowserAnswer(turn.assistant());
+			printRequestUsage(turn.usage());
+			console.println();
+		}
+	}
+
+	private void printBrowserAnswer(String text) {
+		MarkdownWriter answer = newAnswerWriter();
+		answer.write(transcriptText(text));
+		answer.finish();
 	}
 
 	private void printSessionUsage() {
@@ -640,15 +679,27 @@ public class TerminalChat implements CommandLineRunner {
 	 * Sends one message to the chat model, streams the answer, and reads it aloud
 	 * if enabled.
 	 */
-	private void respond(String message, boolean useSubagents, ChatControl control) {
-		Turn turn = new Turn();
-		activeTurn = turn;
-		ToolText.setOutputListener(turn);
+	private void respond(UUID sessionId, String message, boolean useSubagents, ChatControl control) {
+		AtomicReference<Turn> rendering = new AtomicReference<>();
 		try {
-			ChatService.ChatResult result = chatService.chat(message, turn::onRoute, turn::onThought, turn::onToken,
-					useSubagents ? progress -> turn.announce("Team", progress) : null, control);
+			ChatService.ChatResult result = chatService.chat(sessionId, message, model -> {
+				Turn turn = rendering.get();
+				if (turn == null) {
+					BrowserTerminalView browser = browserTerminal;
+					if (browser == null) {
+						activeTurn = new Turn();
+					} else {
+						browser.startTerminalTurn();
+					}
+					turn = activeTurn;
+					rendering.set(turn);
+					ToolText.setOutputListener(turn);
+				}
+				turn.onRoute(model);
+			}, thought -> rendering.get().onThought(thought), token -> rendering.get().onToken(token),
+					useSubagents ? progress -> rendering.get().announce("Team", progress) : null, control);
 
-			turn.finish(result.response(), result.usage());
+			rendering.get().finish(result.response(), result.usage());
 			messageCount++;
 
 			if (result.historyWarning() != null) {
@@ -660,7 +711,10 @@ public class TerminalChat implements CommandLineRunner {
 			}
 
 		} catch (Exception exception) {
-			turn.abort();
+			Turn turn = rendering.get();
+			if (turn != null) {
+				turn.abort();
+			}
 			if (control.isCancelled()) {
 				notice("Generation stopped.");
 			} else {
@@ -669,6 +723,123 @@ public class TerminalChat implements CommandLineRunner {
 		} finally {
 			activeTurn = null;
 			ToolText.setOutputListener(null);
+		}
+	}
+
+	private void hideBrowserReply() {
+		BrowserTerminalView browser = browserTerminal;
+		if (browser != null) {
+			browser.hideReply();
+		}
+	}
+
+	private final class BrowserTerminalView implements ChatService.BrowserView {
+
+		private boolean open = true;
+		private BrowserTerminalReply visible;
+
+		@Override
+		public synchronized void sessionSelected(UUID id, List<SessionHistory.Turn> turns) {
+			if (!open || !chatService.activeSessionId().equals(id)) {
+				return;
+			}
+			hideReply();
+			notice(turns.isEmpty() ? "New chat selected from the browser."
+					: "Browser opened session " + id.toString().substring(0, 8) + ".");
+			if (activeTurn == null) {
+				printTurns(turns);
+			}
+		}
+
+		@Override
+		public synchronized ChatService.BrowserReply replyStarted(UUID id, String message) {
+			if (!open || !chatService.activeSessionId().equals(id)) {
+				return null;
+			}
+			notice("Message from the browser");
+			printUserMessage(transcriptText(message));
+			return new BrowserTerminalReply(id);
+		}
+
+		synchronized void hideReply() {
+			if (visible != null) {
+				visible.turn.abort();
+				visible.turn = null;
+				visible = null;
+			}
+		}
+
+		synchronized void startTerminalTurn() {
+			hideReply();
+			activeTurn = new Turn();
+		}
+
+		synchronized void close() {
+			open = false;
+			hideReply();
+		}
+
+		private final class BrowserTerminalReply implements ChatService.BrowserReply {
+			private final UUID id;
+			private Turn turn;
+
+			BrowserTerminalReply(UUID id) {
+				this.id = id;
+			}
+
+			@Override
+			public void onRoute(ModelType model) {
+				synchronized (BrowserTerminalView.this) {
+					if (!open || !chatService.activeSessionId().equals(id)) {
+						return;
+					}
+					if (turn == null && activeTurn == null && visible == null) {
+						turn = new Turn();
+						visible = this;
+					}
+					if (turn != null) {
+						turn.onRoute(model);
+					}
+				}
+			}
+
+			@Override
+			public void onToken(String text) {
+				synchronized (BrowserTerminalView.this) {
+					if (turn != null) {
+						turn.onToken(transcriptText(text));
+					}
+				}
+			}
+
+			@Override
+			public void finished(ChatService.ChatResult result) {
+				synchronized (BrowserTerminalView.this) {
+					if (turn != null) {
+						turn.finish(transcriptText(result.response()), result.usage());
+						turn = null;
+						visible = null;
+					} else if (open && chatService.activeSessionId().equals(id)) {
+						notice("Browser reply");
+						printBrowserAnswer(result.response());
+					}
+					if (open && result.historyWarning() != null) {
+						printWarning(result.historyWarning());
+					}
+				}
+			}
+
+			@Override
+			public void aborted(boolean cancelled) {
+				synchronized (BrowserTerminalView.this) {
+					if (turn != null) {
+						hideReply();
+					}
+					if (open && chatService.activeSessionId().equals(id)) {
+						notice(cancelled ? "Browser request stopped." : "Browser request failed.");
+					}
+				}
+			}
 		}
 	}
 

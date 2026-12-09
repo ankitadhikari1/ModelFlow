@@ -1,6 +1,9 @@
 package com.chatbot.tools;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
+import static java.nio.file.StandardOpenOption.CREATE_NEW;
+import static java.nio.file.StandardOpenOption.TRUNCATE_EXISTING;
+import static java.nio.file.StandardOpenOption.WRITE;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -190,13 +193,13 @@ public class FileTools {
 				return "ERROR: " + file + " is a folder.";
 			}
 			boolean exists = Files.exists(file);
-			ToolText.announce(exists ? "Overwrote" : "Created", file.toString());
 			if (exists && !confirmer.confirm("Overwrite existing file " + file + "?")) {
 				return "Cancelled by the user. " + file + " was not changed.";
 			}
 			String text = content == null ? "" : content;
 			Files.createDirectories(file.getParent());
-			Files.writeString(file, text, UTF_8);
+			Files.writeString(file, text, UTF_8, WRITE, exists ? TRUNCATE_EXISTING : CREATE_NEW);
+			ToolText.announce(exists ? "Overwrote" : "Created", file.toString());
 			return (exists ? "Overwrote " : "Created ") + file + " (" + text.length() + " characters).";
 		} catch (Exception exception) {
 			return ToolText.error(exception);

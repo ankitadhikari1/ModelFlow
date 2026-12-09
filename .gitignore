@@ -12,6 +12,10 @@ __pycache__/
 logs/
 /memory/memory.md
 /history/sessions/
+/history/push-devices.json
+/history/push-devices-*.tmp
+*.p8
+ios/**/xcuserdata/
 /Screenshot 2026-12-08 at 12.04.56 AM.png
 /ModelFlow.bundle
 

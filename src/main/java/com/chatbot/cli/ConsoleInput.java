@@ -2,9 +2,13 @@ package com.chatbot.cli;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Scanner;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Predicate;
 
 import org.jline.reader.EndOfFileException;
 import org.jline.reader.UserInterruptException;
@@ -24,6 +28,7 @@ public class ConsoleInput {
 	private final Scanner scanner;
 	private final boolean systemInput;
 	private volatile CommandLineEditor editor;
+	private final Map<UUID, Predicate<Boolean>> sharedApprovals = new HashMap<>();
 	private CompletableFuture<Boolean> pendingApproval;
 
 	public ConsoleInput() {
@@ -105,7 +110,7 @@ public class ConsoleInput {
 		return true;
 	}
 
-	boolean hasLineEditor() {
+	public boolean hasLineEditor() {
 		return editor != null;
 	}
 
@@ -138,23 +143,21 @@ public class ConsoleInput {
 	}
 
 	public boolean readApproval(String action) {
-		String details = "      ⚠ Approval needed: " + action
-				.replaceAll("[\\p{Cc}&&[^\\n\\t]]", "");
 		if (!hasLineEditor()) {
 			System.out.println();
-			System.out.println("\u001B[33m" + details + "\u001B[0m");
+			System.out.println("\u001B[33m" + approvalDetails(action) + "\u001B[0m");
 			String answer = readLine("      Allow? [y/N] ");
 			System.out.println();
 			return answer != null && answer.trim().equalsIgnoreCase("y");
 		}
 
 		CompletableFuture<Boolean> approval = new CompletableFuture<>();
+		if (Thread.currentThread().isInterrupted()) {
+			return false;
+		}
 		synchronized (this) {
-			if (Thread.currentThread().isInterrupted()) {
-				return false;
-			}
 			pendingApproval = approval;
-			printAbove(details + "\n      Type approve or deny, or press Ctrl+C to stop.");
+			printAbove(approvalDetails(action) + "\n      Type approve or deny, or press Ctrl+C to stop.");
 		}
 		try {
 			return approval.get() && !Thread.currentThread().isInterrupted();
@@ -170,17 +173,49 @@ public class ConsoleInput {
 		}
 	}
 
+	public synchronized void showSharedApproval(UUID id, String action, Predicate<Boolean> answer) {
+		sharedApprovals.put(id, answer);
+		printAbove(approvalDetails(action) + "\n      Type approve " + id + " or deny " + id + ".");
+	}
+
+	public synchronized void finishSharedApproval(UUID id, Boolean approved) {
+		if (sharedApprovals.remove(id) != null) {
+			String result = approved == null ? "closed" : approved ? "approved" : "rejected";
+			printAbove("      Approval " + id + " " + result + ".");
+		}
+	}
+
 	synchronized boolean answerApproval(String line) {
-		if (pendingApproval == null || pendingApproval.isDone()) {
+		String[] parts = line.split("\\s+", 2);
+		boolean approve = parts[0].equalsIgnoreCase("approve");
+		if (!approve && !parts[0].equalsIgnoreCase("deny")) {
 			return false;
 		}
-		if (line.equalsIgnoreCase("approve")) {
-			return pendingApproval.complete(true);
+		if (parts.length == 1) {
+			if (pendingApproval != null && !pendingApproval.isDone()) {
+				return pendingApproval.complete(approve);
+			}
+			if (sharedApprovals.isEmpty()) {
+				return false;
+			}
+			printAbove("      Include the approval ID shown in the prompt.");
+			return true;
 		}
-		if (line.equalsIgnoreCase("deny")) {
-			return pendingApproval.complete(false);
+		UUID id;
+		try {
+			id = UUID.fromString(parts[1]);
+		} catch (IllegalArgumentException exception) {
+			return false;
 		}
-		return false;
+		Predicate<Boolean> answer = sharedApprovals.get(id);
+		if (answer == null || !answer.test(approve)) {
+			printAbove("      That approval is no longer pending.");
+		}
+		return true;
+	}
+
+	private String approvalDetails(String action) {
+		return "      ⚠ Approval needed: " + action.replaceAll("[\\p{Cc}&&[^\\n\\t]]", "");
 	}
 
 	private String readLine(String prompt, boolean showCommands) {
