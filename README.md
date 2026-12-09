@@ -164,9 +164,29 @@ From the repository root:
 | `/auto` | Restore automatic `ModelRouter` selection. |
 | `/listen` | Record audio from the microphone and send as a message. |
 | `/speak` | Toggle automatic text-to-speech on replies. |
-| `/clear` | Clear conversation history and last-model stickiness. |
+| `/team <task>` | Split a task across up to four parallel subagents and combine their findings. |
+| `/usage` | Show the current session's input, output, and total tokens by model. |
+| `/history` | List locally saved conversations with their IDs and last update times. |
+| `/resume <id>` | Show a previous conversation and restore its context. Use the full ID or its first eight characters. |
+| `/new` / `/clear` | Start a new conversation. |
 | `/help` | Display available commands. |
 | `/exit` / `/quit` | Exit the application. |
+
+For example, enter `/team Compare SQLite and PostgreSQL for a small desktop app. Cover setup, concurrency, and backups.`
+The planner assigns independent subtasks to workers using the selected model tier. Workers can use ModelFlow's
+read-only file, date, and web search tools. The lead model streams the combined answer and can use the usual
+tools and approval prompts. If a worker fails, the lead uses any completed findings. If planning fails or no
+workers return findings, the lead answers directly. The backend may queue concurrent requests, particularly
+with a local Ollama model.
+
+ModelFlow saves completed user messages and assistant replies in `history/sessions/`.
+The archive survives restarts, and a new conversation leaves previous sessions available through `/history`.
+
+Each completed reply shows provider-reported input, output, and total tokens. `/usage` adds up the current
+session's saved requests by model, including requests restored with `/resume`. Counts include reported chat
+tool rounds, team planning and workers, and fallback attempts. Partial totals reflect incomplete streams
+or missing provider counts. Older sessions may have requests without recorded usage. Usage covers chat
+requests and excludes background memory, startup warm-up, and voice processing.
 
 ---
 
@@ -179,6 +199,7 @@ Key properties in [application.yml](file:///Users/ankit/Desktop/DecisionDrivenCh
 - `agent.cloud.fast-model`: `CLOUD_FAST` model (`gpt-4.1-mini`).
 - `agent.local.thinking`: enable/disable local reasoning stream (`true`/`false`).
 - `agent.memory.file`: path to persistent memory markdown (`memory/memory.md`).
+- `chatbot.history.directory`: path to the local session archive (`history/sessions`).
 - `laya.base-url`: Laya service URL (`http://localhost:8001`).
 - `laya.cloud-probability-threshold`: `CLOUD_FAST` cutoff (`0.41`).
 - `laya.cloud-strong-probability-threshold`: `CLOUD_STRONG` cutoff (`0.56`).

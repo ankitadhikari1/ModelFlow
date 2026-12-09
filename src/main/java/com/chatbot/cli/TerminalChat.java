@@ -1,10 +1,17 @@
 package com.chatbot.cli;
 
 import java.io.File;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntSupplier;
 
@@ -16,6 +23,8 @@ import org.springframework.stereotype.Component;
 import com.chatbot.router.ModelType;
 import com.chatbot.service.ChatService;
 import com.chatbot.service.MemoryService;
+import com.chatbot.service.ModelUsage;
+import com.chatbot.service.SessionHistory;
 import com.chatbot.tools.ToolText;
 import com.chatbot.voice.MicrophoneRecorder;
 import com.chatbot.voice.SpeechToText;
@@ -41,10 +50,15 @@ public class TerminalChat implements CommandLineRunner {
 	private static final String CONTENT_INDENT = "        ";
 
 	private static final String[] SPINNER_FRAMES = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
+	private static final int[] FLOW_COLORS = { 37, 38, 39, 33, 69, 99, 135, 141, 135, 99, 69, 33, 39, 38 };
 	private static final String CLEAR_LINE = "\r\u001B[2K";
+	private static final DateTimeFormatter SESSION_DATE = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+			.withZone(ZoneId.systemDefault());
 
 	// ANSI styles (blank when NO_COLOR is set)
 	private final boolean ansi = System.getenv("NO_COLOR") == null;
+	private final boolean flowColors = ansi && !"dumb".equals(System.getenv("TERM"));
+	private final boolean animate = flowColors && System.console() != null;
 	private final String reset = code("\u001B[0m");
 	private final String bold = code("\u001B[1m");
 	private final String dim = code("\u001B[2m");
@@ -137,8 +151,11 @@ public class TerminalChat implements CommandLineRunner {
 					continue;
 				}
 
-				if (isCommand(message)) {
-					if (!handleCommand(message)) {
+				String[] command = message.split("\\s+", 2);
+				if (message.startsWith("/") && (command.length == 1 || command[0].equalsIgnoreCase("/resume")
+						|| command[0].equalsIgnoreCase("/team"))) {
+					String argument = command.length == 2 ? command[1] : "";
+					if (!handleCommand(command[0], argument)) {
 						break;
 					}
 					continue;
@@ -156,12 +173,8 @@ public class TerminalChat implements CommandLineRunner {
 		printGoodbye();
 	}
 
-	private boolean isCommand(String message) {
-		return message.startsWith("/") && message.indexOf(' ') < 0;
-	}
-
 	/** Returns false when the session should end. */
-	private boolean handleCommand(String command) {
+	private boolean handleCommand(String command, String argument) {
 		switch (command.toLowerCase(Locale.ROOT)) {
 		case "/exit":
 		case "/quit":
@@ -172,9 +185,31 @@ public class TerminalChat implements CommandLineRunner {
 			return true;
 
 		case "/clear":
+		case "/new":
 			chatService.clearHistory();
-			printSuccess("Conversation history cleared.");
+			printSuccess("Started a new conversation.");
 			System.out.println();
+			return true;
+
+		case "/usage":
+			printSessionUsage();
+			return true;
+
+		case "/history":
+			printSessions();
+			return true;
+
+		case "/resume":
+			resumeSession(argument);
+			return true;
+
+		case "/team":
+			if (argument.isBlank()) {
+				printWarning("Use /team <task>.");
+				System.out.println();
+			} else {
+				respond(argument, true);
+			}
 			return true;
 
 		case "/speak":
@@ -222,6 +257,116 @@ public class TerminalChat implements CommandLineRunner {
 		}
 	}
 
+	private void printSessions() {
+		try {
+			List<SessionHistory.Summary> sessions = chatService.listSessions();
+			if (sessions.isEmpty()) {
+				printInfo("No saved sessions yet.");
+			}
+			for (SessionHistory.Summary session : sessions) {
+				String preview = session.firstMessage().replaceAll("[\\p{Cc}\\p{Z}]+", " ").strip();
+				if (preview.codePointCount(0, preview.length()) > 48) {
+					preview = preview.substring(0, preview.offsetByCodePoints(0, 48)) + "…";
+				}
+				printInfo(session.id() + "  " + SESSION_DATE.format(session.updatedAt()) + "  " + preview);
+			}
+			System.out.println();
+		} catch (IOException exception) {
+			printError("Could not list saved sessions. " + exception.getMessage());
+		}
+	}
+
+	private void resumeSession(String id) {
+		if (id.isBlank()) {
+			printWarning("Use /resume <id>. Run /history to see session IDs.");
+			System.out.println();
+			return;
+		}
+		try {
+			List<SessionHistory.Turn> turns = chatService.resumeSession(id.strip());
+			printSuccess("Resumed session " + id.strip() + ".");
+			System.out.println();
+			for (SessionHistory.Turn turn : turns) {
+				printUserMessage(transcriptText(turn.user()));
+				MarkdownWriter answer = newAnswerWriter();
+				answer.write(transcriptText(turn.assistant()));
+				answer.finish();
+				printRequestUsage(turn.usage());
+				System.out.println();
+			}
+		} catch (IllegalArgumentException exception) {
+			printError(exception.getMessage());
+		} catch (IOException exception) {
+			printError("Could not open that session. " + exception.getMessage());
+		}
+	}
+
+	private void printSessionUsage() {
+		List<SessionHistory.Turn> turns = chatService.sessionTurns();
+		if (turns.isEmpty()) {
+			printInfo("No requests in this session yet.");
+			System.out.println();
+			return;
+		}
+
+		List<ModelUsage> usage = turns.stream().flatMap(turn -> turn.usage().stream()).toList();
+		long olderRequests = turns.stream().filter(turn -> turn.usage().isEmpty()).count();
+		System.out.println(RAIL_INDENT + bold + "Session usage" + reset + "  ·  "
+				+ turns.size() + (turns.size() == 1 ? " request" : " requests"));
+		printInfo((olderRequests > 0 ? "Recorded total" : "Total") + "  ·  " + formatUsage(usage));
+		usageByModel(usage).forEach((model, counts) -> printInfo(model + "  ·  " + formatUsage(counts)));
+		if (olderRequests > 0) {
+			printInfo(olderRequests + (olderRequests == 1 ? " request has" : " requests have") + " no recorded usage.");
+		}
+		System.out.println();
+	}
+
+	private void printRequestUsage(List<ModelUsage> usage) {
+		Map<String, List<ModelUsage>> byModel = usageByModel(usage);
+		String label = byModel.size() == 1 ? "Request usage  ·  " + byModel.keySet().iterator().next() : "Request usage";
+		printInfo(label + "  ·  " + formatUsage(usage));
+		if (byModel.size() > 1) {
+			byModel.forEach((model, counts) -> printInfo(model + "  ·  " + formatUsage(counts)));
+		}
+	}
+
+	private Map<String, List<ModelUsage>> usageByModel(List<ModelUsage> usage) {
+		Map<String, List<ModelUsage>> byModel = new TreeMap<>();
+		for (ModelUsage stream : usage) {
+			byModel.computeIfAbsent(usageModelLabel(stream), key -> new ArrayList<>()).add(stream);
+		}
+		return byModel;
+	}
+
+	private String usageModelLabel(ModelUsage usage) {
+		String model = transcriptText(usage.model()).replace('\n', ' ').replace('\t', ' ').strip();
+		return model.isEmpty() ? modelLabel(usage.tier()) : model;
+	}
+
+	private static String formatUsage(List<ModelUsage> streams) {
+		long input = 0;
+		long output = 0;
+		long total = 0;
+		boolean reported = false;
+		boolean partial = false;
+		for (ModelUsage stream : streams) {
+			input += stream.inputTokens();
+			output += stream.outputTokens();
+			total += stream.totalTokens();
+			reported |= stream.hasCounts();
+			partial |= !stream.completed() || !stream.hasCounts();
+		}
+		if (!reported) {
+			return "token counts unavailable";
+		}
+		return String.format(Locale.ROOT, "%,d in / %,d out / %,d tokens%s",
+				input, output, total, partial ? " (partial)" : "");
+	}
+
+	private static String transcriptText(String text) {
+		return text.replaceAll("[\\p{Cc}&&[^\\n\\t]]", "");
+	}
+
 	// ------------------------------------------------------------------
 	// Chat turn
 	// ------------------------------------------------------------------
@@ -231,14 +376,25 @@ public class TerminalChat implements CommandLineRunner {
 	 * if enabled.
 	 */
 	private void respond(String message) {
+		respond(message, false);
+	}
+
+	private void respond(String message, boolean useSubagents) {
 		Turn turn = new Turn();
 		activeTurn = turn;
 		ToolText.setOutputListener(turn);
 		try {
-			ChatService.ChatResult result = chatService.chat(message, turn::onRoute, turn::onThought, turn::onToken);
+			ChatService.ChatResult result = useSubagents
+					? chatService.chatWithSubagents(message, turn::onRoute, turn::onThought, turn::onToken,
+							progress -> turn.announce("Team", progress))
+					: chatService.chat(message, turn::onRoute, turn::onThought, turn::onToken);
 
-			turn.finish(result.response());
+			turn.finish(result.response(), result.usage());
 			messageCount++;
+
+			if (result.historyWarning() != null) {
+				printWarning(result.historyWarning());
+			}
 
 			if (speakReplies) {
 				speakReply(result.response());
@@ -279,10 +435,8 @@ public class TerminalChat implements CommandLineRunner {
 
 		private final long startedAt = System.nanoTime();
 		private final BlockWriter thinking = new BlockWriter(RAIL_INDENT + dim + "│  " + reset,
-				RAIL_INDENT + dim + "│  " + reset, dim + italic, thinkingWrapWidth());
-		private final MarkdownWriter answer = new MarkdownWriter(new BlockWriter(
-				OUTER_MARGIN + bold + magenta + "AI " + reset + dim + " ❯ " + reset, CONTENT_INDENT, "",
-				answerWrapWidth()));
+				RAIL_INDENT + dim + "│  " + reset, italic, thinkingWrapWidth(), animate);
+		private final MarkdownWriter answer = newAnswerWriter();
 
 		private Spinner spinner = new Spinner("Routing request…").start();
 		private ModelType model;
@@ -295,7 +449,7 @@ public class TerminalChat implements CommandLineRunner {
 			spinner.stop();
 			model = routed;
 			System.out.println(RAIL_INDENT + dim + "→ " + reset + cyan + modelLabel(routed) + reset);
-			spinner = new Spinner("Waiting for response…").start();
+			spinner = new Spinner("Thinking…").start();
 		}
 
 		synchronized void onThought(String thought) {
@@ -309,7 +463,7 @@ public class TerminalChat implements CommandLineRunner {
 				spinner.stop();
 				thinkingShown = true;
 				thinkingStartedAt = System.nanoTime();
-				System.out.println(RAIL_INDENT + dim + "╭─ " + italic + "Thinking" + reset);
+				System.out.println(RAIL_INDENT + dim + "╭─ " + reset + italic + flow("Thinking", 0));
 			}
 			thinking.write(thought);
 		}
@@ -330,7 +484,11 @@ public class TerminalChat implements CommandLineRunner {
 			answer.write(token);
 		}
 
-		synchronized void finish(String fullResponse) {
+		void finish(String fullResponse) {
+			finish(fullResponse, List.of());
+		}
+
+		synchronized void finish(String fullResponse, List<ModelUsage> usage) {
 			spinner.stop();
 
 			// Fallback for models that return the whole answer without streaming.
@@ -344,6 +502,9 @@ public class TerminalChat implements CommandLineRunner {
 			String footer = RAIL_INDENT + dim + "✓ " + formatElapsed(System.nanoTime() - startedAt)
 					+ (model != null ? "  ·  " + modelLabel(model) : "") + reset;
 			System.out.println(footer);
+			if (!usage.isEmpty()) {
+				printRequestUsage(usage);
+			}
 			System.out.println();
 		}
 
@@ -360,10 +521,11 @@ public class TerminalChat implements CommandLineRunner {
 				thinking.breakLine();
 			}
 			String suffix = (detail == null || detail.isBlank()) ? "" : " " + detail;
-			System.out.println(RAIL_INDENT + green + "● " + reset + bold + action + reset + suffix);
+			String title = animate ? flow(action, 1) : action + reset;
+			System.out.println(RAIL_INDENT + green + "● " + reset + bold + title + suffix);
 			System.out.flush();
 			if (!thinkingShown && !answerShown) {
-				spinner = new Spinner("Waiting for response…").start();
+				spinner = new Spinner("Thinking…").start();
 			}
 		}
 
@@ -378,7 +540,7 @@ public class TerminalChat implements CommandLineRunner {
 		@Override
 		public synchronized void afterPrompt() {
 			if (!thinkingShown && !answerShown) {
-				spinner = new Spinner("Waiting for response…").start();
+				spinner = new Spinner("Thinking…").start();
 			}
 		}
 
@@ -451,31 +613,15 @@ public class TerminalChat implements CommandLineRunner {
 	// ------------------------------------------------------------------
 
 	private void printHeader() {
-		int boxWidth = computeBoxWidth();
-		String appName = "ModelFlow";
-		String voiceBadge = "voice: " + (speakReplies ? "on" : "off");
-		String styledVoice = (speakReplies ? green : dim) + voiceBadge + reset;
-
 		System.out.println();
-		System.out.println(OUTER_MARGIN + cyan + "╭" + "─".repeat(boxWidth) + "╮" + reset);
-		System.out.println(boxRow(boxWidth, appName, bold + cyan + appName + reset, voiceBadge, styledVoice));
-		System.out.println(boxRow(boxWidth, "Intelligent local & cloud model routing",
-				dim + "Intelligent local & cloud model routing" + reset));
-		System.out.println(OUTER_MARGIN + cyan + "╰" + "─".repeat(boxWidth) + "╯" + reset);
-		System.out.println(
-				OUTER_MARGIN + dim + "Type a message to begin  ·  /help for commands  ·  /exit to quit" + reset);
+		System.out.println(OUTER_MARGIN + flowColor(1) + "    ╭━━◆" + reset);
+		System.out.println(OUTER_MARGIN + flowColor(3) + "◆━━━┫" + reset + "     " + bold + flow("ModelFlow", 2));
+		System.out.println(OUTER_MARGIN + flowColor(6) + "    ╰━━◆" + reset);
 		System.out.println();
-	}
-
-	private String boxRow(int boxWidth, String plain, String styled) {
-		int padding = Math.max(0, boxWidth - 2 - plain.length());
-		return OUTER_MARGIN + cyan + "│" + reset + "  " + styled + " ".repeat(padding) + cyan + "│" + reset;
-	}
-
-	private String boxRow(int boxWidth, String leftPlain, String leftStyled, String rightPlain, String rightStyled) {
-		int gap = Math.max(2, boxWidth - 4 - leftPlain.length() - rightPlain.length());
-		return OUTER_MARGIN + cyan + "│" + reset + "  " + leftStyled + " ".repeat(gap) + rightStyled + "  " + cyan + "│"
-				+ reset;
+		System.out.println(OUTER_MARGIN + dim + "Local and cloud model routing" + reset);
+		System.out.println(OUTER_MARGIN + dim + "/help for commands  ·  /exit to quit  ·  Voice "
+				+ (speakReplies ? "on" : "off") + reset);
+		System.out.println();
 	}
 
 	private void printHelp() {
@@ -488,14 +634,18 @@ public class TerminalChat implements CommandLineRunner {
 		System.out.println(commandRow("/fast", "Pin routing to fast cloud model"));
 		System.out.println(commandRow("/cloud", "Pin routing to strong cloud model"));
 		System.out.println(commandRow("/auto", "Restore automatic model routing"));
-		System.out.println(commandRow("/clear", "Reset conversation history"));
+		System.out.println(commandRow("/team", "Split a task across parallel subagents"));
+		System.out.println(commandRow("/usage", "Show session token usage by model"));
+		System.out.println(commandRow("/history", "List saved sessions"));
+		System.out.println(commandRow("/resume", "Open a saved session by ID"));
+		System.out.println(commandRow("/new", "Start a new conversation (or /clear)"));
 		System.out.println(commandRow("/help", "Show this command list"));
 		System.out.println(commandRow("/exit", "End session (or /quit)"));
 		System.out.println();
 	}
 
 	private String commandRow(String command, String description) {
-		return RAIL_INDENT + bold + cyan + String.format("%-10s", command) + reset + dim + description + reset;
+		return RAIL_INDENT + bold + flow(command, 1) + " ".repeat(10 - command.length()) + dim + description + reset;
 	}
 
 	private void printPrompt() {
@@ -510,6 +660,12 @@ public class TerminalChat implements CommandLineRunner {
 		userBlock.finish();
 	}
 
+	private MarkdownWriter newAnswerWriter() {
+		return new MarkdownWriter(new BlockWriter(
+				OUTER_MARGIN + bold + magenta + "AI " + reset + dim + " ❯ " + reset, CONTENT_INDENT, "",
+				answerWrapWidth()));
+	}
+
 	private void printGoodbye() {
 		String messages = messageCount + (messageCount == 1 ? " message" : " messages");
 		System.out.println();
@@ -520,11 +676,11 @@ public class TerminalChat implements CommandLineRunner {
 	}
 
 	private void printSuccess(String message) {
-		System.out.println(RAIL_INDENT + green + "✓ " + reset + message);
+		System.out.println(RAIL_INDENT + flowColor(1) + "✓ " + reset + message);
 	}
 
 	private void printInfo(String message) {
-		System.out.println(RAIL_INDENT + dim + "• " + message + reset);
+		System.out.println(RAIL_INDENT + flowColor(1) + "• " + reset + dim + message + reset);
 	}
 
 	private void printWarning(String message) {
@@ -636,6 +792,22 @@ public class TerminalChat implements CommandLineRunner {
 		return ansi ? sequence : "";
 	}
 
+	private String flowColor(int phase) {
+		return flowColors ? "\u001B[38;5;" + FLOW_COLORS[Math.floorMod(phase, FLOW_COLORS.length)] + "m" : "";
+	}
+
+	private String flow(String label, int phase) {
+		if (!flowColors) {
+			return label;
+		}
+		StringBuilder out = new StringBuilder();
+		for (int index = 0; index < label.length(); index += 2) {
+			out.append(flowColor(phase++));
+			out.append(label, index, Math.min(index + 2, label.length()));
+		}
+		return out.append(reset).toString();
+	}
+
 	/**
 	 * Streams word-wrapped text with a consistent prefix on every line (e.g. an "AI
 	 * ❯ " label or a thinking gutter). Explicit newlines preserve indentation,
@@ -648,6 +820,7 @@ public class TerminalChat implements CommandLineRunner {
 		private final String nextPrefix;
 		private String textStyle;
 		private final int maxWidth;
+		private final boolean flowing;
 
 		private final StringBuilder word = new StringBuilder();
 		private boolean started;
@@ -656,12 +829,18 @@ public class TerminalChat implements CommandLineRunner {
 		private int pendingBreaks;
 		private int pendingSpaces;
 		private int col;
+		private int wordIndex;
 
 		BlockWriter(String firstPrefix, String nextPrefix, String textStyle, int maxWidth) {
+			this(firstPrefix, nextPrefix, textStyle, maxWidth, false);
+		}
+
+		BlockWriter(String firstPrefix, String nextPrefix, String textStyle, int maxWidth, boolean flowing) {
 			this.firstPrefix = firstPrefix;
 			this.nextPrefix = nextPrefix;
 			this.textStyle = textStyle;
 			this.maxWidth = maxWidth;
+			this.flowing = flowing;
 		}
 
 		void setStyle(String style) {
@@ -749,18 +928,19 @@ public class TerminalChat implements CommandLineRunner {
 
 			String token = word.toString();
 			word.setLength(0);
+			String style = flowing ? textStyle + flowColor(wordIndex++ / 2) : textStyle;
 
 			StringBuilder out = new StringBuilder();
 
 			if (!started) {
-				out.append(firstPrefix).append(textStyle);
+				out.append(firstPrefix).append(style);
 				started = true;
 				pendingBreaks = 0;
 				pendingSpaces = 0;
 				col = 0;
 				needsPrefix = false;
 			} else if (needsPrefix) {
-				out.append(nextPrefix).append(textStyle);
+				out.append(nextPrefix).append(style);
 				needsPrefix = false;
 				pendingBreaks = 0;
 				pendingSpaces = 0;
@@ -769,7 +949,7 @@ public class TerminalChat implements CommandLineRunner {
 				for (int b = 0; b < pendingBreaks; b++) {
 					out.append('\n').append(nextPrefix);
 				}
-				out.append(textStyle);
+				out.append(style);
 				pendingBreaks = 0;
 				col = 0;
 
@@ -782,11 +962,11 @@ public class TerminalChat implements CommandLineRunner {
 			} else {
 				int needed = pendingSpaces + token.length();
 				if (col > 0 && col + needed > maxWidth) {
-					out.append('\n').append(nextPrefix).append(textStyle);
+					out.append('\n').append(nextPrefix).append(style);
 					col = 0;
 					pendingSpaces = 0;
 				} else {
-					out.append(textStyle);
+					out.append(style);
 					if (pendingSpaces > 0) {
 						out.append(" ".repeat(pendingSpaces));
 						col += pendingSpaces;
@@ -799,7 +979,7 @@ public class TerminalChat implements CommandLineRunner {
 			while (offset < token.length()) {
 				int available = maxWidth - col;
 				if (available <= 0) {
-					out.append(reset).append('\n').append(nextPrefix).append(textStyle);
+					out.append(reset).append('\n').append(nextPrefix).append(style);
 					col = 0;
 					available = maxWidth;
 				}
@@ -1033,32 +1213,24 @@ public class TerminalChat implements CommandLineRunner {
 
 		private final String label;
 		private final long startedAt = System.nanoTime();
-		private volatile boolean running;
 		private Thread thread;
 
 		Spinner(String label) {
 			this.label = label;
 		}
 
-		Spinner start() {
-			if (!ansi) {
+		synchronized Spinner start() {
+			if (!animate) {
 				System.out.println(RAIL_INDENT + label);
 				return this;
 			}
 
-			running = true;
+			int available = Math.max(1, columnsProvider.getAsInt() - RAIL_INDENT.length() - 2);
 			thread = new Thread(() -> {
-				int frame = 0;
-				while (running) {
-					long elapsedSec = (System.nanoTime() - startedAt) / 1_000_000_000L;
-					String timer = elapsedSec >= 2 ? "  " + elapsedSec + "s" : "";
-					System.out.print(CLEAR_LINE + RAIL_INDENT + cyan + SPINNER_FRAMES[frame++ % SPINNER_FRAMES.length]
-							+ reset + dim + " " + label + timer + reset);
-					System.out.flush();
+				for (int frame = 0; drawFrame(frame, available); frame++) {
 					try {
 						Thread.sleep(80);
 					} catch (InterruptedException interrupted) {
-						Thread.currentThread().interrupt();
 						return;
 					}
 				}
@@ -1068,16 +1240,24 @@ public class TerminalChat implements CommandLineRunner {
 			return this;
 		}
 
-		void stop() {
+		private synchronized boolean drawFrame(int frame, int available) {
+			if (thread == null) {
+				return false;
+			}
+			long elapsedSec = (System.nanoTime() - startedAt) / 1_000_000_000L;
+			String timer = elapsedSec >= 2 ? "  " + elapsedSec + "s" : "";
+			String status = SPINNER_FRAMES[Math.floorMod(frame, SPINNER_FRAMES.length)] + " " + label + timer;
+			System.out.print(CLEAR_LINE + RAIL_INDENT
+					+ flow(status.substring(0, Math.min(status.length(), available)), -frame));
+			System.out.flush();
+			return true;
+		}
+
+		synchronized void stop() {
 			if (thread == null) {
 				return;
 			}
-			running = false;
-			try {
-				thread.join(300);
-			} catch (InterruptedException interrupted) {
-				Thread.currentThread().interrupt();
-			}
+			thread.interrupt();
 			thread = null;
 			System.out.print(CLEAR_LINE);
 			System.out.flush();

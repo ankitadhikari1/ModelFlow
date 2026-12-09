@@ -11,6 +11,7 @@ laya-service/venv/
 __pycache__/
 logs/
 /memory/memory.md
+/history/sessions/
 /Screenshot 2026-12-08 at 12.04.56 AM.png
 /ModelFlow.bundle
 
