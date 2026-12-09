@@ -1,0 +1,95 @@
+spring:
+  application:
+    name: ModelFlow
+  config:
+    import: "optional:file:./.env[.properties]"
+  devtools:
+    restart:
+      # A restart would re-run the terminal loop and reprint the UI.
+      enabled: false
+  main:
+    banner-mode: off
+    # Console app: no embedded web server (also avoids port clashes).
+    web-application-type: none
+  ai:
+    client:
+      enabled: false
+    openai:
+      api-key: ${OPENAI_API_KEY}
+      chat:
+        options:
+          model: ${OPENAI_MODEL:gpt-4.1}
+          temperature: 0.7
+
+    ollama:
+      base-url: http://localhost:11434
+      chat:
+        options:
+          model: qwen3.5:4b
+          temperature: 0.7
+          # Ollama unloads idle models after 5 minutes; reloading costs seconds on the next message.
+          keep-alive: 30m
+          # Ollama served this model with a 4096-token window; tool definitions and the system
+          # prompt need more room than that.
+          num-ctx: 8192
+
+logging:
+  level:
+    root: WARN
+    # Set com.chatbot.router to DEBUG to print one line per message showing P(CLOUD) and the route chosen.
+    # com.chatbot.router: DEBUG
+    # Netty logs an ERROR when its macOS DNS resolver is absent (we exclude it on purpose).
+    io.netty.resolver.dns.DnsServerAddressStreamProviders: OFF
+    # Spring AI logs a full stack trace for each failed stream; ChatService logs a one-line WARN instead.
+    org.springframework.ai.chat.model.MessageAggregator: OFF
+
+agent:
+  local:
+    # Show the local model's reasoning. Much slower: it can add many seconds before the answer.
+    thinking: false
+  cloud:
+    # Fast cloud tier for web research, moderate coding, and tool-heavy tasks; strong tier uses spring.ai.openai.chat.options.model.
+    fast-model: ${OPENAI_FAST_MODEL:gpt-4.1-mini}
+  memory:
+    # Compact markdown file injected into every prompt as long-term memory.
+    file: memory/memory.md
+  tools:
+    # Folders the file and system tools may touch (comma-separated; "~" = home).
+    # Paths outside these folders are refused. Protected folders such as ~/.ssh are always refused.
+    allowed-roots: ${AGENT_ALLOWED_ROOTS:${user.home}}
+    # Where deleted files go. Set to an empty folder path to delete permanently instead.
+    trash-dir: ${user.home}/.Trash
+  web:
+    # Brave Search API key (https://brave.com/search/api/). Leave empty to disable webSearch.
+    brave-api-key: ${BRAVE_API_KEY:}
+
+voice:
+  # Speech to text (/listen). The recorded audio is sent to OpenAI.
+  transcription-model: gpt-transcribe
+  # Optional ISO 639-1 code such as "en". Leave empty to detect the language.
+  language: ""
+  # Text to speech (/speak). The reply text is sent to OpenAI.
+  speech-model: gpt-4o-mini-tts
+  # One of: alloy, ash, ballad, coral, echo, fable, nova, onyx, sage, shimmer, verse.
+  voice: alloy
+  # Read every reply aloud from the start. Also togglable with /speak.
+  auto-speak: false
+
+laya:
+  base-url: http://localhost:8001
+  # Route to CLOUD_FAST when P(CLOUD) >= cloud-probability-threshold, and CLOUD_STRONG when >= cloud-strong-probability-threshold.
+  # Calibrated against 36-prompt eval: simple/local prompts score 0.26-0.40,
+  # moderate cloud prompts 0.41-0.55, and hard/deep prompts 0.56+.
+  cloud-probability-threshold: 0.41
+  cloud-strong-probability-threshold: 0.56
+  memory-save-threshold: 0.5
+  router:
+    cloud-min-char-length: 500
+    cloud-min-line-count: 8
+    history-cloud-char-budget: 12000
+    max-laya-history-messages: 4
+    max-laya-turn-chars: 300
+    sticky-followup-max-chars: 100
+    cloud-circuit-failure-threshold: 2
+    cloud-circuit-cooldown-seconds: 60
+    telemetry-file: logs/routing.jsonl
