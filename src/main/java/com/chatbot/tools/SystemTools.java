@@ -1,6 +1,8 @@
 package com.chatbot.tools;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -8,7 +10,6 @@ import java.time.Duration;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import org.springframework.ai.tool.annotation.Tool;
@@ -113,11 +114,13 @@ public class SystemTools {
 					? List.of("cmd", "/c", command.trim())
 					: List.of("/bin/zsh", "-lc", command.trim());
 			Exec result = run(shell, cwd, COMMAND_TIMEOUT);
-			String output = ToolText.truncate(result.output(), ToolText.MAX_OUTPUT_CHARS);
 			if (result.timedOut()) {
-				return "The command took longer than 60 seconds and was stopped. Output so far:\n" + output;
+				return "The command timed out after 60 seconds. Output so far:\n" + result.output();
 			}
-			return "Exit code " + result.exitCode() + "\n" + output;
+			return "Exit code " + result.exitCode() + "\n" + result.output();
+		} catch (InterruptedException exception) {
+			Thread.currentThread().interrupt();
+			return "ERROR: command interrupted.";
 		} catch (Exception exception) {
 			return ToolText.error(exception);
 		}
@@ -149,34 +152,68 @@ public class SystemTools {
 				.start();
 	}
 
-	private record Exec(int exitCode, String output, boolean timedOut) {
+	record Exec(int exitCode, String output, boolean timedOut) {
 	}
 
 	/** Runs a process, collects its output and kills it if it runs past the timeout. */
-	private static Exec run(List<String> command, Path cwd, Duration timeout)
+	static Exec run(List<String> command, Path cwd, Duration timeout)
 			throws IOException, InterruptedException {
 		ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
 		if (cwd != null) {
 			builder.directory(cwd.toFile());
 		}
 		Process process = builder.start();
-		CompletableFuture<String> output = CompletableFuture.supplyAsync(() -> {
-			try {
-				return new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-			} catch (IOException exception) {
-				return "";
-			}
-		});
-		boolean finished = process.waitFor(timeout.toSeconds(), TimeUnit.SECONDS);
-		if (!finished) {
-			process.destroyForcibly();
-		}
-		String text;
+		CommandOutput output = new CommandOutput();
+		Thread reader = Thread.startVirtualThread(() -> output.drain(process.getInputStream()));
 		try {
-			text = output.get(5, TimeUnit.SECONDS);
-		} catch (Exception exception) {
-			text = "";
+			process.getOutputStream().close();
+			boolean finished = process.waitFor(timeout.toNanos(), TimeUnit.NANOSECONDS);
+			if (!finished) {
+				stopProcessTree(process);
+			}
+			reader.join(Duration.ofSeconds(2));
+			return new Exec(finished ? process.exitValue() : -1, output.snapshot(), !finished);
+		} catch (IOException | InterruptedException exception) {
+			stopProcessTree(process);
+			throw exception;
+		} finally {
+			if (reader.isAlive()) {
+				reader.interrupt();
+			}
 		}
-		return new Exec(finished ? process.exitValue() : -1, text, !finished);
+	}
+
+	private static void stopProcessTree(Process process) {
+		List<ProcessHandle> descendants = process.descendants().toList();
+		process.destroyForcibly();
+		descendants.reversed().forEach(ProcessHandle::destroyForcibly);
+	}
+
+	private static final class CommandOutput {
+		private final StringBuilder prefix = new StringBuilder();
+		private long omittedChars;
+
+		void drain(InputStream input) {
+			try (InputStreamReader reader = new InputStreamReader(input, StandardCharsets.UTF_8)) {
+				char[] buffer = new char[4096];
+				int read;
+				while ((read = reader.read(buffer)) != -1) {
+					append(buffer, read);
+				}
+			} catch (IOException exception) {
+				// A killed process can close its pipe mid-read. Keep the output already captured.
+			}
+		}
+
+		private synchronized void append(char[] buffer, int read) {
+			int kept = Math.min(read, ToolText.MAX_OUTPUT_CHARS - prefix.length());
+			prefix.append(buffer, 0, kept);
+			omittedChars += read - kept;
+		}
+
+		synchronized String snapshot() {
+			return omittedChars == 0 ? prefix.toString()
+					: prefix + "\n...[truncated, " + omittedChars + " more characters]";
+		}
 	}
 }

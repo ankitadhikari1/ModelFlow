@@ -1,0 +1,244 @@
+package com.chatbot.cli;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
+
+import org.jline.reader.UserInterruptException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.AssistantMessage;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
+import org.springframework.ai.chat.model.ChatModel;
+import org.springframework.ai.chat.model.ChatResponse;
+import org.springframework.ai.chat.model.Generation;
+import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
+
+import com.chatbot.router.ModelType;
+import com.chatbot.service.ChatService;
+import com.chatbot.service.MemoryService;
+import com.chatbot.service.SessionHistory;
+import com.chatbot.tools.ActionConfirmer;
+import com.chatbot.tools.DateTimeTools;
+import com.chatbot.tools.FileTools;
+import com.chatbot.tools.PathGuard;
+import com.chatbot.tools.SystemTools;
+import com.chatbot.tools.WebSearchTools;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
+import reactor.core.publisher.Flux;
+
+class InteractiveChatTest {
+
+	@TempDir
+	Path directory;
+
+	@Test
+	void plainCorrectionRedirectsBeforeAnAlreadyQueuedTask() throws Exception {
+		TestConsole console = new TestConsole();
+		BlockingQueue<String> requests = new LinkedBlockingQueue<>();
+		CountDownLatch cancelled = new CountDownLatch(1);
+		ChatService chat = chat(console, prompt -> {
+			String message = prompt.getUserMessage().getText();
+			requests.add(message);
+			return message.equals("Compare databases") ? Flux.<ChatResponse>never().doOnCancel(cancelled::countDown)
+					: answer("Finished");
+		});
+
+		try (TerminalRun ignored = run(chat, console)) {
+			console.send("Compare databases");
+			assertEquals("Compare databases", next(requests));
+			console.send("Write the migration notes");
+			console.awaitNotice("Queued 1 request.");
+			console.send("Actually, focus on SQLite");
+			assertTrue(cancelled.await(5, TimeUnit.SECONDS));
+
+			String redirected = "Compare databases\n\nUpdated direction:\nActually, focus on SQLite";
+			assertEquals(redirected, next(requests));
+			assertEquals("Write the migration notes", next(requests));
+			assertEquals(List.of(redirected, "Write the migration notes"),
+					chat.sessionTurns().stream().map(SessionHistory.Turn::user).toList());
+		}
+	}
+
+	@Test
+	void ctrlCStopsTheStreamAndLetsTheNextRequestRun() throws Exception {
+		TestConsole console = new TestConsole();
+		BlockingQueue<String> requests = new LinkedBlockingQueue<>();
+		CountDownLatch cancelled = new CountDownLatch(1);
+		ChatService chat = chat(console, prompt -> {
+			String message = prompt.getUserMessage().getText();
+			requests.add(message);
+			return message.equals("Slow task")
+					? answer("Partial reply ").concatWith(Flux.<ChatResponse>never()).doOnCancel(cancelled::countDown)
+					: answer("Finished");
+		});
+
+		try (TerminalRun ignored = run(chat, console)) {
+			console.send("Slow task");
+			assertEquals("Slow task", next(requests));
+			console.send("Next: write a summary");
+			console.awaitNotice("Queued 1 request.");
+			console.send(new UserInterruptException(""));
+			assertTrue(cancelled.await(5, TimeUnit.SECONDS));
+			console.awaitNotice("Generation stopped.");
+			assertEquals("Next: write a summary", next(requests));
+			assertEquals(List.of("Next: write a summary"),
+					chat.sessionTurns().stream().map(SessionHistory.Turn::user).toList());
+		}
+	}
+
+	@Test
+	void steeringDuringApprovalCancelsTheActionAndUsesOnlyTheNewInstruction() throws Exception {
+		Path file = Files.writeString(directory.resolve("note.txt"), "keep this");
+		String arguments = new ObjectMapper().writeValueAsString(Map.of("path", file.toString()));
+		TestConsole console = new TestConsole();
+		BlockingQueue<String> requests = new LinkedBlockingQueue<>();
+		ChatService chat = chat(console, prompt -> {
+			String message = prompt.getUserMessage().getText();
+			if (prompt.getInstructions().stream().anyMatch(ToolResponseMessage.class::isInstance)) {
+				return answer("Approval finished");
+			}
+			requests.add(message);
+			if (message.equals("Delete the note")) {
+				AssistantMessage toolCall = AssistantMessage.builder().toolCalls(List.of(
+						new AssistantMessage.ToolCall("delete", "function", "deleteFile", arguments))).build();
+				return Flux.just(new ChatResponse(List.of(new Generation(toolCall))));
+			}
+			return answer("Finished");
+		});
+
+		try (TerminalRun ignored = run(chat, console)) {
+			console.send("Delete the note");
+			assertEquals("Delete the note", next(requests));
+			console.awaitNotice("Approval needed");
+			console.send("Write a summary");
+			console.awaitNotice("Queued 1 request.");
+			assertEquals("keep this", Files.readString(file));
+
+			console.send("Actually, explain what the note contains");
+			assertEquals("Actually, explain what the note contains", next(requests));
+			assertEquals("Write a summary", next(requests));
+			assertEquals(2, chat.sessionTurns().size());
+			assertEquals("keep this", Files.readString(file));
+		}
+	}
+
+	private ChatService chat(TestConsole console, Function<Prompt, Flux<ChatResponse>> replies) throws Exception {
+		ChatClient local = ChatClient.create(new ChatModel() {
+			@Override
+			public ToolCallingChatOptions getOptions() {
+				return ToolCallingChatOptions.builder().build();
+			}
+
+			@Override
+			public ChatResponse call(Prompt prompt) {
+				throw new UnsupportedOperationException("Expected streaming");
+			}
+
+			@Override
+			public Flux<ChatResponse> stream(Prompt prompt) {
+				return Flux.defer(() -> replies.apply(prompt));
+			}
+		});
+		PathGuard guard = new PathGuard(directory.toString());
+		Path trash = Files.createDirectory(directory.resolve("trash"));
+		ActionConfirmer confirmer = new ActionConfirmer(console);
+		MemoryService memory = new MemoryService(null, null, directory.resolve("memory.md").toString(), 0.5, false);
+		SessionHistory archive = new SessionHistory(directory.resolve("sessions").toString());
+		ChatService chat = new ChatService(local, null, null, null, memory, archive, new DateTimeTools(),
+				new FileTools(guard, confirmer, trash.toString()), new SystemTools(guard, confirmer), new WebSearchTools(""));
+		chat.setForcedModel(ModelType.LOCAL);
+		return chat;
+	}
+
+	private static Flux<ChatResponse> answer(String text) {
+		return Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage(text)))));
+	}
+
+	private static String next(BlockingQueue<String> requests) throws InterruptedException {
+		String result = requests.poll(5, TimeUnit.SECONDS);
+		assertNotNull(result, "Timed out waiting for terminal activity");
+		return result;
+	}
+
+	private static TerminalRun run(ChatService chat, TestConsole console) {
+		TerminalChat terminal = new TerminalChat(chat, console, null, null, null, false);
+		return new TerminalRun(console, Thread.startVirtualThread(terminal::run));
+	}
+
+	private record TerminalRun(TestConsole console, Thread thread) implements AutoCloseable {
+		@Override
+		public void close() throws InterruptedException {
+			console.send("/exit");
+			assertTrue(thread.join(Duration.ofSeconds(5)), "Terminal did not stop");
+		}
+	}
+
+	private static final class TestConsole extends ConsoleInput {
+		private final BlockingQueue<Object> input = new LinkedBlockingQueue<>();
+		private final BlockingQueue<String> notices = new LinkedBlockingQueue<>();
+
+		TestConsole() {
+			super(InputStream.nullInputStream());
+		}
+
+		void send(Object line) {
+			input.add(line);
+		}
+
+		void awaitNotice(String text) throws InterruptedException {
+			while (!next(notices).contains(text)) {
+				// Other status messages can arrive before the requested one.
+			}
+		}
+
+		@Override
+		boolean openInteractive() {
+			return true;
+		}
+
+		@Override
+		boolean hasLineEditor() {
+			return true;
+		}
+
+		@Override
+		void print(String text) {
+		}
+
+		@Override
+		boolean printAbove(String text) {
+			notices.add(text);
+			return true;
+		}
+
+		@Override
+		String readChatLine(String prompt) {
+			try {
+				Object line = input.take();
+				if (line instanceof UserInterruptException exception) {
+					throw exception;
+				}
+				return (String) line;
+			} catch (InterruptedException exception) {
+				Thread.currentThread().interrupt();
+				return null;
+			}
+		}
+	}
+}

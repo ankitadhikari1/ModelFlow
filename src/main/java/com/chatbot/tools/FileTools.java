@@ -233,23 +233,28 @@ public class FileTools {
 		}
 	}
 
-	@Tool(description = "Delete a file. The file is moved to the Trash so it can be recovered. "
-			+ "The user must approve each deletion. Folders cannot be deleted with this tool.")
+	@Tool(description = "Delete a file after user approval. Uses Trash when configured, or explicitly asks "
+			+ "for permanent deletion when Trash is disabled. Folders cannot be deleted with this tool.")
 	public String deleteFile(@ToolParam(description = "Path of the file to delete") String path) {
 		try {
 			Path file = guard.check(path);
 			requireRegularFile(file);
-			ToolText.announce("Deleted", file.toString());
-			if (!confirmer.confirm("Delete (move to Trash) " + file + "?")) {
+			if (trashDir != null && !Files.isDirectory(trashDir)) {
+				return "ERROR: the configured Trash directory is unavailable: " + trashDir;
+			}
+			String action = trashDir == null ? "Permanently delete " : "Delete (move to Trash) ";
+			if (!confirmer.confirm(action + file + "?")) {
 				return "Cancelled by the user. " + file + " was not deleted.";
 			}
-			if (trashDir != null && Files.isDirectory(trashDir)) {
+			if (trashDir != null) {
 				Path target = uniqueName(trashDir, file.getFileName().toString());
 				Files.move(file, target);
+				ToolText.announce("Moved to Trash", file.toString());
 				return "Moved " + file + " to the Trash (" + target + ").";
 			}
 			Files.delete(file);
-			return "Deleted " + file + ".";
+			ToolText.announce("Deleted", file.toString());
+			return "Permanently deleted " + file + ".";
 		} catch (Exception exception) {
 			return ToolText.error(exception);
 		}

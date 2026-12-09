@@ -29,7 +29,7 @@ class TerminalChatTest {
 	@Test
 	void toolAnnouncementDuringThinkingKeepsSubsequentThinkingAligned() {
 		String output = captureOutput(() -> {
-			TerminalChat chat = new TerminalChat(null, new ConsoleInput(InputStreamStub.empty()), null, null, null, false);
+			TerminalChat chat = new TerminalChat(null, new ConsoleInput(InputStreamStub.empty()), null, null, null, false, true);
 			TerminalChat.Turn turn = chat.newTurn();
 			ToolText.setOutputListener(turn);
 
@@ -124,14 +124,7 @@ class TerminalChatTest {
 
 	@Test
 	void responseFormatsMarkdownHeadingsBulletsBoldAndCode() {
-		String output = captureOutput(() -> {
-			TerminalChat chat = new TerminalChat(null, new ConsoleInput(InputStreamStub.empty()), null, null, null, false);
-			TerminalChat.Turn turn = chat.newTurn();
-
-			turn.onRoute(ModelType.CLOUD_STRONG);
-			turn.onToken("### Summary\n- **Updated** `pom.xml`\n```java\nint x = 1;\n```");
-			turn.finish(null);
-		});
+		String output = markdownResponse(true);
 
 		String plain = stripAnsi(output);
 		assertTrue(plain.contains("Summary"), plain);
@@ -141,7 +134,67 @@ class TerminalChatTest {
 		assertTrue(!plain.contains("**"), plain);
 		assertTrue(!plain.contains("```"), plain);
 		assertTrue(output.contains("\u001B[1m Updated\u001B[0m"), output);
-		assertTrue(output.contains("\u001B[36m pom.xml\u001B[0m"), output);
+		assertTrue(output.contains(" pom.xml\u001B[0m"), output);
+	}
+
+	@Test
+	void plainMarkdownResponseUsesNoAnsiStyles() {
+		String output = markdownResponse(false);
+
+		assertEquals(stripAnsi(output), output);
+		assertTrue(output.contains("• Updated pom.xml"), output);
+	}
+
+	private static String markdownResponse(boolean ansi) {
+		return captureOutput(() -> {
+			TerminalChat chat = new TerminalChat(null, new ConsoleInput(InputStreamStub.empty()), null, null, null, false, ansi);
+			TerminalChat.Turn turn = chat.newTurn();
+
+			turn.onRoute(ModelType.CLOUD_STRONG);
+			turn.onToken("### Summary\n- **Updated** `pom.xml`\n```java\nint x = 1;\n```");
+			turn.finish(null);
+		});
+	}
+
+	@Test
+	void onlyReasoningUsesGradientColors() {
+		String prose = "Cyan fades slowly through sky blue and finally violet";
+		String output = captureOutput(() -> {
+			TerminalChat chat = new TerminalChat(null, new ConsoleInput(InputStreamStub.empty()), null, null, null, false, true);
+			TerminalChat.Turn turn = chat.newTurn();
+
+			turn.onRoute(ModelType.LOCAL);
+			turn.onThought(prose);
+			turn.onToken(prose);
+			turn.finish(null);
+		});
+
+		List<String> rendered = output.lines().filter(line -> stripAnsi(line).contains(prose)).toList();
+		assertEquals(2, rendered.size(), output);
+		var gradient = java.util.regex.Pattern.compile("\\x1B\\[38;5;([0-9]+)m");
+		assertTrue(gradient.matcher(rendered.getFirst()).results()
+				.map(match -> match.group(1)).distinct().count() >= 3, rendered.getFirst());
+		assertTrue(!gradient.matcher(rendered.getLast()).find(), rendered.getLast());
+	}
+
+	@Test
+	void startupLogoFitsWideAndNarrowTerminalsWithoutColor() {
+		String wide = runStartup(80);
+		String narrow = runStartup(28);
+
+		assertTrue(wide.contains("██▛█▄   ▄█▜██    ModelFlow"), wide);
+		assertTrue(wide.contains("Local & cloud AI"), wide);
+		assertTrue(narrow.contains("ModelFlow"), narrow);
+		assertTrue(!narrow.contains("██▛█▄"), narrow);
+		assertEquals(stripAnsi(wide), wide);
+	}
+
+	private static String runStartup(int columns) {
+		return captureOutput(() -> {
+			ConsoleInput input = new ConsoleInput(new ByteArrayInputStream("/exit\n".getBytes(StandardCharsets.UTF_8)));
+			TerminalChat terminal = new TerminalChat(null, input, null, null, null, false, () -> columns);
+			terminal.run();
+		});
 	}
 
 	@Test

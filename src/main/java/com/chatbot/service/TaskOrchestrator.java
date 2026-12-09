@@ -54,13 +54,16 @@ final class TaskOrchestrator {
 	}
 
 	String gather(ChatClient client, ModelType model, List<Message> history, String task,
-			Consumer<String> onProgress, RequestUsage usage) {
+			Consumer<String> onProgress, RequestUsage usage, ChatControl control) {
+		control.checkCancelled();
 		onProgress.accept("Planning subtasks…");
 		List<String> assignments;
 		try {
-			assignments = plan(complete(() -> client.prompt().system(PLANNER_PROMPT).messages(history).user(task),
+			List<Message> context = PromptHistory.recent(model, history, PLANNER_PROMPT, task);
+			assignments = plan(complete(() -> client.prompt().system(PLANNER_PROMPT).messages(context).user(task),
 					model, usage).block());
 		} catch (RuntimeException | JsonProcessingException exception) {
+			control.checkCancelled();
 			if (Thread.currentThread().isInterrupted()) {
 				throw new IllegalStateException("Subagent planning was interrupted.", exception);
 			}
@@ -69,14 +72,16 @@ final class TaskOrchestrator {
 			return "";
 		}
 
+		control.checkCancelled();
 		if (assignments.size() < 2) {
 			onProgress.accept("Answering directly.");
 			return "";
 		}
 
 		onProgress.accept("Running " + assignments.size() + " subagents in parallel…");
+		List<ToolCallback> guardedTools = workerTools.stream().map(tool -> control.guard(tool, false)).toList();
 		List<Finding> findings = Flux.fromIterable(assignments)
-				.flatMapSequential(assignment -> runWorker(client, model, assignment, usage), MAX_WORKERS)
+				.flatMapSequential(assignment -> runWorker(client, model, assignment, usage, guardedTools), MAX_WORKERS)
 				.collectList()
 				.block();
 
@@ -107,8 +112,9 @@ final class TaskOrchestrator {
 		return array.valueStream().map(item -> item.asText().strip()).distinct().toList();
 	}
 
-	private Mono<Finding> runWorker(ChatClient client, ModelType model, String assignment, RequestUsage usage) {
-		return complete(() -> client.prompt().system(WORKER_PROMPT).user(assignment).tools(workerTools), model, usage)
+	private Mono<Finding> runWorker(ChatClient client, ModelType model, String assignment, RequestUsage usage,
+			List<ToolCallback> guardedTools) {
+		return complete(() -> client.prompt().system(WORKER_PROMPT).user(assignment).tools(guardedTools), model, usage)
 				.map(String::strip)
 				.filter(result -> !result.isEmpty())
 				.map(result -> new Finding(assignment, result.length() <= MAX_FINDING_CHARS ? result

@@ -1,6 +1,8 @@
 # ModelFlow
 
-A terminal-based personal AI assistant built with **Spring Boot 4.2**, **Spring AI 2.1**, **Ollama** (local LLM), **OpenAI** (cloud LLMs), and a **Laya** FastAPI decision microservice that routes each request to the right model tier and manages persistent long-term memory.
+ModelFlow is a terminal AI assistant built with Java 21, Spring Boot 4.2, and Spring AI 2.1. It routes requests between a local Ollama model and two OpenAI tiers using Laya, a FastAPI decision service. It streams replies, runs approved desktop actions, and tracks token usage across saved conversations.
+
+[Setup](#setup--installation) · [Commands](#cli-commands) · [Data handling](#data-handling) · [Tests](#testing--evaluation)
 
 ---
 
@@ -22,32 +24,34 @@ flowchart TD
     Laya -->|"P(CLOUD) < 0.41"| Local
     Laya -->|"0.41 <= P(CLOUD) < 0.56"| CloudFast
     Laya -->|"P(CLOUD) >= 0.56"| CloudStrong
-    Local -->|Pre-stream Error| CloudFast
-    CloudFast -->|Pre-stream Error| Local
-    CloudStrong -->|Pre-stream Error| Local
+    Local -->|Eligible automatic fallback| CloudFast
+    CloudFast -->|Eligible fallback| Local
+    CloudStrong -->|Eligible fallback| Local
 ```
 
 ### Core Components
 
 | Component | Location | Responsibility |
 | --- | --- | --- |
-| **Main App** | [DecisionDrivenChatbotApplication.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/DecisionDrivenChatbotApplication.java) | Spring Boot console entry point (`web-application-type: none`). |
-| **CLI Loop** | [TerminalChat.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/cli/TerminalChat.java) | Terminal UI, markdown formatting, streaming display, slash commands, and approval prompts. |
-| **Chat Orchestrator** | [ChatService.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/service/ChatService.java) | Manages conversation `history`, system prompt + memory injection, streaming, fallback/escalation, and background memory updates. |
-| **Model Clients** | [AIConfiguration.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/config/AIConfiguration.java) | Configures `localChatClient`, `memoryChatClient` (thinking disabled), `cloudFastChatClient`, and `cloudStrongChatClient`. |
-| **Routing Engine** | [ModelRouter.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/router/ModelRouter.java) | Layered 3-tier router (`LOCAL`, `CLOUD_FAST`, `CLOUD_STRONG`) with circuit breaker and JSONL telemetry. |
-| **Router Config** | [RouterProperties.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/router/RouterProperties.java) | `@ConfigurationProperties(prefix = "laya.router")` for rules, thresholds, circuit breaker, and telemetry path. |
-| **Laya Client** | [LayaDecisionClient.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/router/LayaDecisionClient.java) | REST client calling `/decide` and `/decide-memory` on the Python Laya service. |
-| **Laya Service** | [app.py](file:///Users/ankit/Desktop/DecisionDrivenChatbot/laya-service/app.py) | FastAPI service running `laya.Agent(device="cpu")` with background keep-warm thread. |
-| **Memory Service** | [MemoryService.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/service/MemoryService.java) | Background memory distillation into `memory/memory.md`. |
-| **Warm-up** | [ModelWarmUp.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/service/ModelWarmUp.java) | Async startup warm-up for Laya and Ollama on `ApplicationStartedEvent`. |
+| **Main App** | [DecisionDrivenChatbotApplication.java](src/main/java/com/chatbot/DecisionDrivenChatbotApplication.java) | Spring Boot console entry point (`web-application-type: none`). |
+| **Terminal** | [TerminalChat.java](src/main/java/com/chatbot/cli/TerminalChat.java), [CommandLineEditor.java](src/main/java/com/chatbot/cli/CommandLineEditor.java) | Streams formatted replies and provides a JLine command picker, history, and approval prompts. |
+| **Chat Orchestrator** | [ChatService.java](src/main/java/com/chatbot/service/ChatService.java), [PromptHistory.java](src/main/java/com/chatbot/service/PromptHistory.java) | Builds model-specific context, streams replies, handles fallback, and queues memory updates. |
+| **Team Execution** | [TaskOrchestrator.java](src/main/java/com/chatbot/service/TaskOrchestrator.java) | Plans parallel subtasks, runs read-only workers, and returns their findings to the lead. |
+| **Session Archive** | [SessionHistory.java](src/main/java/com/chatbot/service/SessionHistory.java), [RequestUsage.java](src/main/java/com/chatbot/service/RequestUsage.java) | Saves completed turns, supports session resume and concurrent windows, and tracks provider-reported token usage. |
+| **Model Clients** | [AIConfiguration.java](src/main/java/com/chatbot/config/AIConfiguration.java) | Configures `localChatClient`, `memoryChatClient` (thinking disabled), `cloudFastChatClient`, and `cloudStrongChatClient`. |
+| **Routing Engine** | [ModelRouter.java](src/main/java/com/chatbot/router/ModelRouter.java) | Layered 3-tier router (`LOCAL`, `CLOUD_FAST`, `CLOUD_STRONG`) with circuit breaker and JSONL telemetry. |
+| **Router Config** | [RouterProperties.java](src/main/java/com/chatbot/router/RouterProperties.java) | `@ConfigurationProperties(prefix = "laya.router")` for rules, thresholds, circuit breaker, and telemetry path. |
+| **Laya Client** | [LayaDecisionClient.java](src/main/java/com/chatbot/router/LayaDecisionClient.java) | REST client calling `/decide` and `/decide-memory` on the Python Laya service. |
+| **Laya Service** | [app.py](laya-service/app.py) | FastAPI service running `laya.Agent(device="cpu")` with background keep-warm thread. |
+| **Memory Service** | [MemoryService.java](src/main/java/com/chatbot/service/MemoryService.java) | Background memory distillation into `memory/memory.md`. |
+| **Warm-up** | [ModelWarmUp.java](src/main/java/com/chatbot/service/ModelWarmUp.java) | Async startup warm-up for Laya and Ollama on `ApplicationStartedEvent`. |
 
 ---
 
 ## Methods & Techniques Used
 
 ### 1. Layered 3-Tier Model Routing
-Routing runs in stages inside [`ModelRouter.route(message, history, previousModel)`](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/router/ModelRouter.java):
+[ChatService](src/main/java/com/chatbot/service/ChatService.java) applies manual routing and fallback. [ModelRouter](src/main/java/com/chatbot/router/ModelRouter.java) handles automatic model selection.
 
 1. **CLI Override Check** (`ChatService`):
    - Users can pin the session to `LOCAL`, `CLOUD_FAST`, or `CLOUD_STRONG` via `/local`, `/fast`, `/cloud`, or return to automatic routing with `/auto`.
@@ -60,46 +64,52 @@ Routing runs in stages inside [`ModelRouter.route(message, history, previousMode
      - Long inputs (`>= 500` chars or `>= 8` lines).
      - Code fences (` ``` `) or stack-trace markers (`Exception`, `Traceback`, `Caused by:`, `at ...(`).
      - Complex intent keywords (`architect`, `refactor`, `debug`, `root cause`, `stack trace`, `trade-off`, `system design`, `security audit`, `multi-file`, `investigate`, `diagnose`).
-     - Context-window pressure (`totalHistoryChars + message.length() >= 12000`), protecting `qwen3.5:4b`'s `8192`-token `num-ctx` window.
-   - **Fast-path `CLOUD_FAST`**:
-     - Web research / live lookup / script writing / multi-file search intents (`search the web`, `look up`, `cite sources`, `current ... price`, `today's ... news`, `find all ... files`, `write a python/java/bash/sql/...`, `convert ... into ...`).
+   - **Fast-path `CLOUD_FAST`** matches web research, live lookups, common scripting requests, and multi-file search.
+   - If neither intent rule matched, a combined conversation and request length of at least 12,000 characters selects `CLOUD_STRONG`. This routing heuristic is separate from the history budget applied when building provider prompts.
 4. **Follow-up Stickiness (Hysteresis)** (`isStickyCloudFollowUp`):
-   - If the previous turn used `CLOUD_FAST` or `CLOUD_STRONG` and the new message is short (`<= 100` chars) with referential cues (`it`, `that`, `why`, `how`, `fix`, `still`, `another`, etc.), the router keeps the exact previous cloud tier so multi-turn debugging/research never drops mid-task to `LOCAL`.
-5. **Context-Aware Multi-Question Laya Classification** ([app.py](file:///Users/ankit/Desktop/DecisionDrivenChatbot/laya-service/app.py)):
-   - Java forwards up to the last `4` turns (truncated to `300` chars each) to `POST /decide`.
+   - If the previous turn used `CLOUD_FAST` or `CLOUD_STRONG` and the new message is short (`<= 100` chars) with referential cues (`it`, `that`, `why`, `how`, `fix`, `still`, `another`, etc.), the router keeps the exact previous cloud tier when no earlier routing rule applies.
+5. **Context-Aware Multi-Question Laya Classification** ([app.py](laya-service/app.py)):
+   - Java forwards the latest request and up to four prior messages, each truncated to 300 characters, to `POST /decide`.
    - Laya evaluates two `choice` questions in one forward pass:
      - `model`: `LOCAL` vs `CLOUD` (tool-aware, distinguishing simple lookups/definitions from multi-step coding, web synthesis, and debugging).
      - `complexity`: `SIMPLE` vs `COMPLEX`.
    - Returns a blended probability: `P(CLOUD) = 0.65 * P(model=CLOUD) + 0.35 * P(complexity=COMPLEX)`.
-   - Thresholds in [application.yml](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/resources/application.yml):
+   - Thresholds in [application.yml](src/main/resources/application.yml):
      - `< 0.41` -> `LOCAL` (`qwen3.5:4b`)
      - `>= 0.41` and `< 0.56` -> `CLOUD_FAST` (`gpt-4.1-mini`)
      - `>= 0.56` -> `CLOUD_STRONG` (`gpt-4.1`)
    - If Laya is unavailable or returns no probabilities, falls back to `previousModel` (or `LOCAL` on turn 1).
 6. **Pre-Stream Fallback & Escalation** (`ChatService`):
-   - `CLOUD_* -> LOCAL`: if a cloud stream fails before any reasoning/answer token is shown, falls back to `localClient`.
-   - `LOCAL -> CLOUD_FAST`: if `localClient` fails before any token is shown (and not pinned to `/local` with circuit closed), escalates to `cloudFastClient`.
+   - Fallback is available before the model streams reasoning or an answer and before any tool that can change state starts.
+   - `CLOUD_* -> LOCAL`: tries the local model when the selected cloud model fails.
+   - `LOCAL -> CLOUD_FAST`: tries the fast cloud model when routing is automatic and the cloud circuit is closed.
 7. **Routing Telemetry**:
-   - Every decision appends a JSONL line (`ts`, `route`, `source`, `pCloud`, `latencyMs`, `msg`) to `logs/routing.jsonl`.
+   - Automatic routing records the selected route, decision source, probability when available, latency, and a preview of the first 60 characters of the request in `logs/routing.jsonl`.
 
 ### 2. Persistent Long-Term Memory
-Implemented in [MemoryService.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/service/MemoryService.java):
-- Stored in `memory/memory.md` and injected into the system prompt on every turn.
+Implemented in [MemoryService.java](src/main/java/com/chatbot/service/MemoryService.java):
+- Stored in `memory/memory.md` and included in Ollama's chat system prompt.
 - After each turn, `memoryChatClient` checks for a lasting user fact or preference and produces a compact note when it finds one. Temporary requests such as “keep this answer short” belong to the conversation.
 - Explicit requests such as “remember that I prefer tabs” save the extracted note directly. Automatic saves also require Laya to approve the original message at the configured cutoff.
 - An extraction that yields no usable note skips the write. Existing notes are checked for duplicates before appending.
 
 ### 3. Tools & Safety Guards
-Both local and cloud models receive the same Spring AI `@Tool` beans:
-- **[DateTimeTools.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/tools/DateTimeTools.java)**: `getCurrentDateTime`, `addDaysToDate`.
-- **[FileTools.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/tools/FileTools.java)**: `findFiles`, `listFolder`, `readTextFile`, `writeTextFile`, `editTextFile`, `deleteFile` (moves to Trash).
-- **[SystemTools.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/tools/SystemTools.java)**: `getSystemInfo`, `openPath`, `runApplication`, `runShellCommand`.
-- **[WebSearchTools.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/tools/WebSearchTools.java)**: `webSearch` via Brave Search API.
-- **Safety**: `PathGuard` restricts file/system access to `agent.tools.allowed-roots` (refusing protected folders like `~/.ssh`), and `ActionConfirmer` prompts for interactive `[y/N]` approval before overwrites, deletions, and shell commands.
+The local and cloud lead models can call the same Spring AI tools. Team workers receive the read-only file, date, and web search tools.
+
+| Tools | Operations |
+| --- | --- |
+| [DateTimeTools](src/main/java/com/chatbot/tools/DateTimeTools.java) | `getCurrentDateTime`, `calculateDate` |
+| [FileTools](src/main/java/com/chatbot/tools/FileTools.java) | `findFiles`, `listFolder`, `readTextFile`, `createFile`, `editFile`, `deleteFile` |
+| [SystemTools](src/main/java/com/chatbot/tools/SystemTools.java) | `getSystemInfo`, `openPath`, `runApplication`, `runCommand` |
+| [WebSearchTools](src/main/java/com/chatbot/tools/WebSearchTools.java) | `webSearch` through Brave Search |
+
+File tools check configured roots and protected directories. Creating a file over an existing file, deleting a file, and running a shell command each require interactive approval. An unavailable Trash directory blocks deletion. A blank Trash setting enables a separate permanent-deletion prompt.
+
+Approved shell commands run with the launching user's OS permissions, starting in a validated working directory. ModelFlow keeps up to 4,000 characters of command output and attempts to terminate the shell and its detected descendants after 60 seconds.
 
 ### 4. Voice Input & Output
-- **[MicrophoneRecorder.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/voice/MicrophoneRecorder.java)** + **[SpeechToText.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/voice/SpeechToText.java)**: `/listen` records microphone audio and transcribes via OpenAI (`gpt-transcribe`).
-- **[TextToSpeech.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/java/com/chatbot/voice/TextToSpeech.java)**: `/speak` toggles spoken replies via OpenAI (`gpt-4o-mini-tts`, configurable `voice`).
+- **[MicrophoneRecorder.java](src/main/java/com/chatbot/voice/MicrophoneRecorder.java)** + **[SpeechToText.java](src/main/java/com/chatbot/voice/SpeechToText.java)**: `/listen` records microphone audio and transcribes via OpenAI (`gpt-transcribe`).
+- **[TextToSpeech.java](src/main/java/com/chatbot/voice/TextToSpeech.java)**: `/speak` toggles spoken replies via OpenAI (`gpt-4o-mini-tts`, configurable `voice`).
 
 ---
 
@@ -108,47 +118,55 @@ Both local and cloud models receive the same Spring AI `@Tool` beans:
 ### Prerequisites
 - **Java 21+** (project compiles with release `21` via Maven Wrapper `./mvnw`).
 - **Python 3.9+** (for `laya-service`).
-- **Ollama** running locally on `http://localhost:11434`.
-- **OpenAI API key** (for `CLOUD_FAST`, `CLOUD_STRONG`, and voice features).
+- **Ollama** installed. The local runtime defaults to `http://localhost:11434`.
+- **OpenAI API key** for app configuration, cloud models, and voice features.
 - **Brave Search API key** (optional, for `webSearch`).
 
-### 1. Pull the Local Model (Ollama)
-```bash
-ollama serve
-ollama pull qwen3.5:4b
-```
-
-### 2. Set Up and Start the Laya Decision Service
+### 1. Set Up the Laya Virtual Environment
 ```bash
 cd laya-service
 python3 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
-uvicorn app:app --host 127.0.0.1 --port 8001
-```
-Verify it is healthy:
-```bash
-curl http://127.0.0.1:8001/health
-# {"status":"UP"}
+python -m pip install -r requirements.txt
 ```
 
-### 3. Configure Environment Variables
-Defaults exist in [application.yml](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/resources/application.yml), and can be overridden with environment variables:
+### 2. Configure Environment Variables
+
+Set the API key and any optional overrides from the repository root. See the defaults in [application.yml](src/main/resources/application.yml).
 ```bash
 export OPENAI_API_KEY="sk-..."
 export OPENAI_MODEL="gpt-4.1"              # CLOUD_STRONG
 export OPENAI_FAST_MODEL="gpt-4.1-mini"    # CLOUD_FAST
 export BRAVE_API_KEY="BSA-..."             # Optional: webSearch
-export AGENT_ALLOWED_ROOTS="$HOME"         # Optional: tool sandbox roots
+export AGENT_ALLOWED_ROOTS="$HOME"         # Optional: allowed tool roots
 ```
 
 For local development, you can also put `OPENAI_API_KEY=...` and the optional
 `BRAVE_API_KEY=...` in the Git-ignored `.env` file at the project root.
 ModelFlow loads this file when started from the project root.
 
-### 4. Run ModelFlow
-From the repository root:
+### 3. Run ModelFlow
+
+On macOS, run [ModelFlow.command](ModelFlow.command) from the repository root. It starts Ollama and Laya when needed, pulls the default model if missing, and builds the JAR when sources change. On exit it stops the services it started.
+
 ```bash
+./ModelFlow.command
+```
+
+Launcher settings include `NO_COLOR=1` for plain output, `CLEAR_ON_LAUNCH=0` to keep startup output, `FORCE_BUILD=1` to rebuild the JAR, and `CHATBOT_HOME` to select the project directory.
+
+For a manual start, run `ollama serve` in one terminal if Ollama is stopped, then run `ollama pull qwen3.5:4b` in another terminal. From the repository root, start Laya in its own terminal.
+
+```bash
+cd laya-service
+source venv/bin/activate
+uvicorn app:app --host 127.0.0.1 --port 8001
+```
+
+From the repository root in the app terminal, check Laya and start ModelFlow.
+
+```bash
+curl -f http://127.0.0.1:8001/health
 ./mvnw spring-boot:run
 ```
 
@@ -156,21 +174,33 @@ From the repository root:
 
 ## CLI Commands
 
+In an interactive terminal, type `/` at the chat prompt to open the command picker. Keep typing to filter, use ↑ and ↓ to select, and press Enter to run. Tab fills the selected command and Esc closes the picker. For `/team` and `/resume`, Enter fills the command and leaves the prompt ready for its argument.
+
 | Command | Action |
 | --- | --- |
-| `/local` | Pin routing to the local model (`qwen3.5:4b`). |
+| `/local` | Pin chat to Ollama (`qwen3.5:4b`) and disable automatic cloud fallback. |
 | `/fast` | Pin routing to the fast cloud model (`gpt-4.1-mini`). |
 | `/cloud` | Pin routing to the strong cloud model (`gpt-4.1`). |
 | `/auto` | Restore automatic `ModelRouter` selection. |
-| `/listen` | Record audio from the microphone and send as a message. |
-| `/speak` | Toggle automatic text-to-speech on replies. |
+| `/listen` | Record audio, send it to OpenAI for transcription, and use the transcript as the chat message. |
+| `/speak` | Toggle OpenAI text-to-speech for replies. Playback uses macOS `afplay`. |
 | `/team <task>` | Split a task across up to four parallel subagents and combine their findings. |
+| `/usage all` | Show total token usage across saved sessions, with a breakdown by model. |
 | `/usage` | Show the current session's input, output, and total tokens by model. |
 | `/history` | List locally saved conversations with their IDs and last update times. |
 | `/resume <id>` | Show a previous conversation and restore its context. Use the full ID or its first eight characters. |
 | `/new` / `/clear` | Start a new conversation. |
 | `/help` | Display available commands. |
 | `/exit` / `/quit` | Exit the application. |
+
+### While a reply is running
+
+The interactive composer stays at the bottom. Streaming replies and thinking follow the last conversation entry. Scroll the transcript with the mouse wheel, ↑/↓, or Page Up and Page Down. Use Ctrl+P and Ctrl+N to recall previous prompts. Drag across terminal text and release to copy it to the clipboard. A preview and character count appear for five seconds. The composer and replies use the terminal's default colors. With color enabled, activity is animated.
+
+- Press **Ctrl+C** or enter **stop** to stop the current reply. The partial reply stays visible. Only completed turns are saved.
+- Enter a correction such as **Actually, use SQLite instead** to redirect the current task. ModelFlow restarts the request with your correction and keeps the model already selected for that task. If a tool that can change state already started, it sends just the new instruction so the prior action is not replayed automatically.
+- Send a separate request to queue it. Use **Next:** to make an ambiguous request queue explicitly. **show queue** lists waiting requests, and **clear queue** removes them. Queued requests run in order after the current task completes or stops.
+- When ModelFlow asks for tool approval, enter **approve** or **deny**. Other messages can still queue or redirect work. Piped input uses sequential execution and the `[y/N]` approval prompt.
 
 For example, enter `/team Compare SQLite and PostgreSQL for a small desktop app. Cover setup, concurrency, and backups.`
 The planner assigns independent subtasks to workers using the selected model tier. Workers can use ModelFlow's
@@ -181,25 +211,42 @@ with a local Ollama model.
 
 ModelFlow saves completed user messages and assistant replies in `history/sessions/`.
 The archive survives restarts, and a new conversation leaves previous sessions available through `/history`.
+If two terminal windows update the same session, the second window saves its conversation under a new ID.
+The new session retains the shared context, and `/usage all` counts those shared requests once.
+Model prompts include the most recent eligible complete turns that fit the provider's history budget.
 
 Each completed reply shows provider-reported input, output, and total tokens. `/usage` adds up the current
-session's saved requests by model, including requests restored with `/resume`. Counts include reported chat
-tool rounds, team planning and workers, and fallback attempts. Partial totals reflect incomplete streams
-or missing provider counts. Older sessions may have requests without recorded usage. Usage covers chat
-requests and excludes background memory, startup warm-up, and voice processing.
+session's requests by model, including requests restored with `/resume`. Use `/usage all` to see totals across
+the saved archive. Counts include reported chat tool rounds, team planning and workers, and fallback attempts.
+Partial totals reflect incomplete streams or missing provider counts. Older sessions may have requests without recorded usage. Chat usage excludes background memory, startup warm-up, and voice processing.
 
----
+## Data Handling
+
+| Destination | Data sent by ModelFlow |
+| --- | --- |
+| **Ollama** | The latest local request, recent saved turns within the local history budget, and saved memory for local chat. |
+| **Laya** | The current request and recent history for automatic routing. Memory classification can also receive the original message. Laya defaults to localhost. |
+| **OpenAI chat** | The latest request when selected by `/fast`, `/cloud`, or `/auto`, plus eligible prior cloud turns within the history budget. Cloud tool calls can send their results to the model. |
+| **OpenAI voice** | Recording audio from `/listen` and reply text when read-aloud is enabled, including replies generated by Ollama. |
+| **Brave Search** | The search query when the web search tool runs. |
+
+Automatic OpenAI chat context excludes saved memory, local turns, and archived turns from before cloud eligibility was recorded. Cloud `/team` planning follows the same history rule. If a local team request escalates to the cloud, the latest request and eligible cloud turns are used and the local findings stay local.
+
+Conversation transcripts live in `history/sessions/`, long-term notes in `memory/memory.md`, and routing telemetry in `logs/routing.jsonl` by default. `/new` starts a fresh conversation and leaves saved sessions and long-term memory on disk.
 
 ## Configuration Reference
 
-Key properties in [application.yml](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/main/resources/application.yml):
+These properties are defined in [application.yml](src/main/resources/application.yml) or have defaults in the app.
 
 - `spring.ai.ollama.chat.options.model`: local model (`qwen3.5:4b`), `keep-alive: 30m`, `num-ctx: 8192`.
 - `spring.ai.openai.chat.options.model`: `CLOUD_STRONG` model (`gpt-4.1`).
 - `agent.cloud.fast-model`: `CLOUD_FAST` model (`gpt-4.1-mini`).
 - `agent.local.thinking`: enable/disable local reasoning stream (`true`/`false`).
-- `agent.memory.file`: path to persistent memory markdown (`memory/memory.md`).
-- `chatbot.history.directory`: path to the local session archive (`history/sessions`).
+- `agent.memory.file` and `chatbot.memory.enabled` select the memory file (`memory/memory.md`) and toggle memory (enabled by default).
+- `agent.tools.allowed-roots` defaults to the user's home directory. `agent.tools.trash-dir` defaults to `~/.Trash`.
+- `chatbot.history.directory` selects the session archive (`history/sessions`).
+- `chatbot.warmup.enabled` toggles background startup warm-up (enabled by default).
+- `voice.transcription-model`, `voice.speech-model`, `voice.voice`, and `voice.auto-speak` configure voice behavior.
 - `laya.base-url`: Laya service URL (`http://localhost:8001`).
 - `laya.cloud-probability-threshold`: `CLOUD_FAST` cutoff (`0.41`).
 - `laya.cloud-strong-probability-threshold`: `CLOUD_STRONG` cutoff (`0.56`).
@@ -210,15 +257,26 @@ Key properties in [application.yml](file:///Users/ankit/Desktop/DecisionDrivenCh
 
 ## Testing & Evaluation
 
-### Run Java Unit Tests
+Run the Java suite from the repository root.
+
 ```bash
 ./mvnw test
 ```
-- [ModelRouterTest.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/test/java/com/chatbot/router/ModelRouterTest.java) tests pre-rules, history budget, stickiness, tier splitting, fallback, circuit breaker, and JSONL telemetry.
-- [ModelRouterLiveEvalTest.java](file:///Users/ankit/Desktop/DecisionDrivenChatbot/src/test/java/com/chatbot/router/ModelRouterLiveEvalTest.java) (`@Tag("integration")`) evaluates `ModelRouter` against a live `laya-service` on `http://localhost:8001` and skips automatically if the service is not running.
+
+Run just the tests that do not depend on the live Laya service.
+
+```bash
+./mvnw -Dgroups='!integration' test
+```
+
+- [ModelRouterTest.java](src/test/java/com/chatbot/router/ModelRouterTest.java) tests pre-rules, history budget, stickiness, tier splitting, fallback, circuit breaker, and JSONL telemetry.
+- [ModelRouterLiveEvalTest.java](src/test/java/com/chatbot/router/ModelRouterLiveEvalTest.java) (`@Tag("integration")`) evaluates `ModelRouter` against a live `laya-service` on `http://localhost:8001` and skips automatically if the service is not running.
+
+- [ChatPrivacyTest.java](src/test/java/com/chatbot/service/ChatPrivacyTest.java) checks the context sent by local chat, OpenAI chat, team planning, and fallback.
+- [SessionHistoryTest.java](src/test/java/com/chatbot/service/SessionHistoryTest.java), [FileToolsTest.java](src/test/java/com/chatbot/tools/FileToolsTest.java), and [SystemToolsTest.java](src/test/java/com/chatbot/tools/SystemToolsTest.java) cover session recovery, deletion approval, and bounded command output.
 
 ### Run the 36-Prompt Laya Calibration Eval
 ```bash
 ./laya-service/venv/bin/python laya-service/eval_routing.py
 ```
-Reports `Local-vs-Cloud` and `Exact 3-tier` accuracy across 36 labeled prompts (`LOCAL`, `CLOUD_FAST`, `CLOUD_STRONG`) to validate threshold or prompt changes in [app.py](file:///Users/ankit/Desktop/DecisionDrivenChatbot/laya-service/app.py).
+Reports `Local-vs-Cloud` and `Exact 3-tier` accuracy across 36 labeled prompts (`LOCAL`, `CLOUD_FAST`, `CLOUD_STRONG`) to validate threshold or prompt changes in [app.py](laya-service/app.py).

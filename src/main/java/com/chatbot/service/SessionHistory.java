@@ -39,7 +39,7 @@ public class SessionHistory {
 		this.directory = Path.of(directory);
 	}
 
-	synchronized void save(UUID id, List<Turn> turns) throws IOException {
+	synchronized void save(UUID id, List<Turn> turns, int inheritedTurns, int expectedSavedTurns) throws IOException {
 		Files.createDirectories(directory);
 		Path target = directory.resolve(id + ".json");
 		try (FileChannel channel = FileChannel.open(directory.resolve(id + ".lock"),
@@ -47,14 +47,20 @@ public class SessionHistory {
 				FileLock lock = channel.lock()) {
 			if (Files.exists(target)) {
 				List<Turn> saved = read(target).turns();
-				if (saved.size() > turns.size() || !saved.equals(turns.subList(0, saved.size()))) {
-					throw new IOException("This session was updated in another window. Resume it to reload history.");
+				// Only turns already present when this window last loaded or saved can be shared.
+				int limit = Math.min(expectedSavedTurns, Math.min(saved.size(), turns.size()));
+				int sharedTurns = 0;
+				while (sharedTurns < limit && saved.get(sharedTurns).equals(turns.get(sharedTurns))) {
+					sharedTurns++;
+				}
+				if (saved.size() != expectedSavedTurns || sharedTurns != saved.size()) {
+					throw new ConflictException(sharedTurns);
 				}
 			}
 
 			Path temporary = Files.createTempFile(directory, id.toString(), ".tmp");
 			try {
-				json.writeValue(temporary.toFile(), new Session(id, Instant.now().toEpochMilli(), turns));
+				json.writeValue(temporary.toFile(), new Session(id, Instant.now().toEpochMilli(), turns, inheritedTurns));
 				Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 			} finally {
 				Files.deleteIfExists(temporary);
@@ -77,6 +83,33 @@ public class SessionHistory {
 		}
 		sessions.sort(Comparator.comparing(Summary::updatedAt).reversed().thenComparing(Summary::id));
 		return sessions;
+	}
+
+	ArchivedUsage archivedUsage() throws IOException {
+		List<ModelUsage> usage = new ArrayList<>();
+		long requests = 0;
+		long requestsWithoutUsage = 0;
+		int sessions = 0;
+		int unreadableSessions = 0;
+		for (Path file : sessionFiles()) {
+			try {
+				Session session = read(file);
+				sessions++;
+				// A fork stores its shared context for resume. Those requests belong to the original session.
+				List<Turn> ownTurns = session.turns().subList(session.inheritedTurns(), session.turns().size());
+				requests += ownTurns.size();
+				for (Turn turn : ownTurns) {
+					if (turn.usage().isEmpty()) {
+						requestsWithoutUsage++;
+					}
+					usage.addAll(turn.usage());
+				}
+			} catch (IOException exception) {
+				unreadableSessions++;
+				log.warn("Could not read session history file {}", file.getFileName());
+			}
+		}
+		return new ArchivedUsage(sessions, requests, requestsWithoutUsage, unreadableSessions, List.copyOf(usage));
 	}
 
 	Session load(String idPrefix) throws IOException {
@@ -117,23 +150,51 @@ public class SessionHistory {
 		return session;
 	}
 
-	record Session(UUID id, long updatedAtMillis, List<Turn> turns) {
-		Session {
-			Objects.requireNonNull(id);
-			turns = List.copyOf(turns);
+	static final class ConflictException extends IOException {
+		private final int sharedTurns;
+
+		ConflictException(int sharedTurns) {
+			super("This session was updated in another window.");
+			this.sharedTurns = sharedTurns;
+		}
+
+		int sharedTurns() {
+			return sharedTurns;
 		}
 	}
 
-	public record Turn(String user, String assistant, ModelType model, List<ModelUsage> usage) {
+	record Session(UUID id, long updatedAtMillis, List<Turn> turns, int inheritedTurns) {
+		Session {
+			Objects.requireNonNull(id);
+			turns = List.copyOf(turns);
+			if (inheritedTurns < 0 || inheritedTurns > turns.size()) {
+				throw new IllegalArgumentException("Invalid inherited turn count");
+			}
+		}
+	}
+
+	// Legacy turns lack eligibility metadata. Their replies may contain local context, even on a cloud tier.
+	public record Turn(String user, String assistant, ModelType model, List<ModelUsage> usage,
+			boolean cloudContextEligible) {
+
 		public Turn(String user, String assistant, ModelType model) {
 			this(user, assistant, model, List.of());
 		}
+
+		public Turn(String user, String assistant, ModelType model, List<ModelUsage> usage) {
+			this(user, assistant, model, usage, false);
+		}
+
 		public Turn {
 			Objects.requireNonNull(user);
 			Objects.requireNonNull(assistant);
 			Objects.requireNonNull(model);
 			usage = usage == null ? List.of() : List.copyOf(usage);
 		}
+	}
+
+	public record ArchivedUsage(int sessions, long requests, long requestsWithoutUsage, int unreadableSessions,
+			List<ModelUsage> usage) {
 	}
 
 	public record Summary(UUID id, Instant updatedAt, String firstMessage) {

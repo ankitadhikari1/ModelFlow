@@ -11,9 +11,6 @@ import com.chatbot.cli.ConsoleInput;
 @Component
 public class ActionConfirmer {
 
-	private static final String YELLOW = "\u001B[33m";
-	private static final String RESET = "\u001B[0m";
-
 	private final ConsoleInput console;
 
 	public ActionConfirmer(ConsoleInput console) {
@@ -23,11 +20,7 @@ public class ActionConfirmer {
 	public synchronized boolean confirm(String action) {
 		ToolText.beforePrompt();
 		try {
-			System.out.println();
-			System.out.println(YELLOW + "      ⚠ Approval needed: " + action + RESET);
-			String answer = console.readLine("      Allow? [y/N] ");
-			System.out.println();
-			return answer != null && answer.trim().equalsIgnoreCase("y");
+			return console.readApproval(action);
 		} finally {
 			ToolText.afterPrompt();
 		}

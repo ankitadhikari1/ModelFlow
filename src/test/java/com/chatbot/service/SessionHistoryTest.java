@@ -14,6 +14,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -22,12 +23,15 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
 import org.springframework.ai.chat.metadata.ChatResponseMetadata;
 import org.springframework.ai.chat.metadata.DefaultUsage;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.model.ChatResponse;
 import org.springframework.ai.chat.model.Generation;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.model.tool.ToolCallingChatOptions;
+import org.springframework.ai.tool.ToolCallback;
 
 import com.chatbot.cli.ConsoleInput;
 import com.chatbot.cli.TerminalChat;
@@ -35,9 +39,11 @@ import com.chatbot.router.ModelRouter;
 import com.chatbot.router.ModelType;
 import com.chatbot.router.RouterProperties;
 import com.chatbot.tools.DateTimeTools;
+import com.chatbot.tools.PathGuard;
 import com.chatbot.tools.FileTools;
 import com.chatbot.tools.SystemTools;
 import com.chatbot.tools.WebSearchTools;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import reactor.core.publisher.Flux;
 
@@ -58,19 +64,7 @@ class SessionHistoryTest {
 		ChatService reopened = chatService(reopenedArchive, prompts);
 		String commands = "/history\n/resume " + id
 				+ "\n/fast\nFollow-up\n/usage\n/new\n/usage\n/local\nFresh topic\n/exit\n";
-		ConsoleInput input = new ConsoleInput(new ByteArrayInputStream(commands.getBytes(StandardCharsets.UTF_8)));
-		TerminalChat terminal = new TerminalChat(reopened, null, input, null, null, null, false);
-
-		ByteArrayOutputStream output = new ByteArrayOutputStream();
-		PrintStream original = System.out;
-		try (PrintStream captured = new PrintStream(output, true, StandardCharsets.UTF_8)) {
-			System.setOut(captured);
-			terminal.run();
-		} finally {
-			System.setOut(original);
-		}
-
-		String terminalText = output.toString(StandardCharsets.UTF_8).replaceAll("\u001B\\[[;\\d]*[mK]", "");
+		String terminalText = runTerminal(reopened, commands);
 		assertTrue(terminalText.contains("Resumed session " + id), terminalText);
 		assertTrue(terminalText.contains("First topic"), terminalText);
 		assertTrue(terminalText.contains("Saved answer"), terminalText);
@@ -81,11 +75,51 @@ class SessionHistoryTest {
 		assertTrue(terminalText.contains("• mock-fast  ·  150 in / 30 out / 180 tokens"), terminalText);
 		assertTrue(terminalText.contains("• mock-local  ·  100 in / 20 out / 120 tokens"), terminalText);
 		assertTrue(terminalText.contains("No requests in this session yet."), terminalText);
-		assertEquals(List.of("First topic", "Saved answer", "Follow-up"), prompts.get(1));
+		assertEquals(List.of("Follow-up"), prompts.get(1));
 		assertEquals(List.of("Fresh topic"), prompts.get(2));
 		assertEquals(2, reopenedArchive.list().size());
 		assertEquals(List.of("First topic", "Follow-up"),
 				reopenedArchive.load(id).turns().stream().map(SessionHistory.Turn::user).toList());
+	}
+
+	@Test
+	void overallUsageCountsEachSavedSessionOnceAndReportsGaps() throws IOException {
+		SessionHistory archive = new SessionHistory(directory.toString());
+		UUID first = UUID.randomUUID();
+		archive.save(first, List.of(
+				new SessionHistory.Turn("First", "Local answer", ModelType.LOCAL,
+						List.of(new ModelUsage(ModelType.LOCAL, "mock-local", 100, 20, 120, true))),
+				new SessionHistory.Turn("Earlier request", "Old answer", ModelType.LOCAL)), 0, 0);
+		archive.save(UUID.randomUUID(), List.of(
+				new SessionHistory.Turn("Second", "Cloud answer", ModelType.CLOUD_FAST,
+						List.of(new ModelUsage(ModelType.CLOUD_FAST, "mock-fast", 150, 30, 180, true)))), 0, 0);
+		Files.writeString(directory.resolve(UUID.randomUUID() + ".json"), "{broken");
+
+		ChatService chat = chatService(archive, null, null);
+		String output = runTerminal(chat, "/usage all\n/resume " + first + "\n/usage ALL\n/new\n/usage all\n/exit\n");
+
+		assertEquals(3, output.lines().filter(line -> line.contains("Overall usage  ·  2 sessions  ·  3 requests")).count());
+		assertEquals(3, output.lines().filter(line -> line.contains("Recorded total  ·  250 in / 50 out / 300 tokens")).count());
+		assertTrue(output.contains("• mock-local  ·  100 in / 20 out / 120 tokens"), output);
+		assertTrue(output.contains("• mock-fast  ·  150 in / 30 out / 180 tokens"), output);
+		assertTrue(output.contains("1 request has no recorded usage."), output);
+		assertTrue(output.contains("1 saved session could not be read."), output);
+	}
+
+	private static String runTerminal(ChatService chat, String commands) {
+		ConsoleInput input = new ConsoleInput(new ByteArrayInputStream(commands.getBytes(StandardCharsets.UTF_8)));
+		TerminalChat terminal = new TerminalChat(chat, null, input, null, null, null, false);
+
+		ByteArrayOutputStream output = new ByteArrayOutputStream();
+		PrintStream original = System.out;
+		try (PrintStream captured = new PrintStream(output, true, StandardCharsets.UTF_8)) {
+			System.setOut(captured);
+			terminal.run();
+		} finally {
+			System.setOut(original);
+		}
+
+		return output.toString(StandardCharsets.UTF_8).replaceAll("\u001B\\[[;\\d]*[mK]", "");
 	}
 
 	@Test
@@ -100,9 +134,99 @@ class SessionHistoryTest {
 				{"id":"%s","updatedAtMillis":1,"turns":[{"user":"First","assistant":"Answer","model":"LOCAL"}]}
 				""".formatted(id));
 		assertTrue(archive.load(id.toString()).turns().getFirst().usage().isEmpty());
-		archive.save(id, List.of(first, second));
-		assertThrows(IOException.class, () -> archive.save(id, List.of(first, stale)));
+		archive.save(id, List.of(first, second), 0, 1);
+		assertThrows(IOException.class, () -> archive.save(id, List.of(first, stale), 0, 1));
 		assertEquals(List.of(first, second), archive.load(id.toString()).turns());
+	}
+
+	@Test
+	void malformedKnownCommandsStayInTheTerminal() {
+		List<List<String>> prompts = new ArrayList<>();
+		ChatService chat = chatService(new SessionHistory(directory.toString()), prompts);
+		chat.setForcedModel(ModelType.CLOUD_FAST);
+
+		String output = runTerminal(chat, "/LOCAL please\n/usage nonsense\n/tmp/my file.txt is the path\n/exit\n");
+
+		assertTrue(output.contains("/LOCAL does not take arguments"), output);
+		assertTrue(output.contains("Use /usage or /usage all"), output);
+		assertEquals(ModelType.CLOUD_FAST, chat.getForcedModel());
+		assertEquals(List.of(List.of("/tmp/my file.txt is the path")), prompts);
+	}
+
+	@Test
+	void concurrentIdenticalRepliesArePreservedWithoutCountingSharedUsageTwice() throws IOException {
+		SessionHistory archive = new SessionHistory(directory.toString());
+		UUID original = UUID.randomUUID();
+		SessionHistory.Turn first = new SessionHistory.Turn("First", "Initial answer", ModelType.LOCAL,
+				List.of(new ModelUsage(ModelType.LOCAL, "mock-local", 10, 5, 15, true)));
+		archive.save(original, List.of(first), 0, 0);
+
+		ChatService stale = chatService(archive, new ArrayList<>());
+		ChatService otherWindow = chatService(archive, new ArrayList<>());
+		stale.resumeSession(original.toString());
+		otherWindow.resumeSession(original.toString());
+		assertNull(otherWindow.chat("Same request", model -> {}, text -> {}, text -> {}).historyWarning());
+
+		ChatService.ChatResult firstReply = stale.chat("Same request", model -> {}, text -> {}, text -> {});
+		UUID fork = archive.list().stream().map(SessionHistory.Summary::id)
+				.filter(id -> !id.equals(original)).findFirst().orElseThrow();
+		assertTrue(firstReply.historyWarning().contains(fork.toString()), firstReply.historyWarning());
+
+		ChatService reopened = chatService(archive, new ArrayList<>());
+		reopened.resumeSession(fork.toString());
+		assertNull(reopened.chat("Continue fork", model -> {}, text -> {}, text -> {}).historyWarning());
+
+		List<SessionHistory.Turn> originalTurns = archive.load(original.toString()).turns();
+		assertEquals(otherWindow.sessionTurns(), originalTurns);
+		assertEquals(originalTurns, archive.load(fork.toString()).turns().subList(0, 2));
+		assertEquals(List.of("First", "Same request", "Continue fork"),
+				archive.load(fork.toString()).turns().stream().map(SessionHistory.Turn::user).toList());
+		assertEquals(4, archive.archivedUsage().requests());
+		assertEquals(375, archive.archivedUsage().usage().stream().mapToLong(ModelUsage::totalTokens).sum());
+	}
+
+	@Test
+	void localPromptKeepsRecentCompleteTurnsAndTheArchiveKeepsAllTurns() throws IOException {
+		SessionHistory archive = new SessionHistory(directory.toString());
+		UUID id = UUID.randomUUID();
+		SessionHistory.Turn old = new SessionHistory.Turn("Old topic", "あ".repeat(2_000), ModelType.LOCAL);
+		SessionHistory.Turn recent = new SessionHistory.Turn("Recent topic", "Recent answer", ModelType.LOCAL);
+		archive.save(id, List.of(old, recent), 0, 0);
+
+		List<List<String>> prompts = new ArrayList<>();
+		ChatService chat = chatService(archive, prompts);
+		chat.resumeSession(id.toString());
+		assertNull(chat.chat("Follow-up", model -> {}, text -> {}, text -> {}).historyWarning());
+
+		assertEquals(List.of("Recent topic", "Recent answer", "Follow-up"), prompts.getFirst());
+		assertEquals(List.of(old, recent), archive.load(id.toString()).turns().subList(0, 2));
+	}
+
+	@Test
+	void providerFailureAfterChangingAFileDoesNotReplayTheRequest() throws Exception {
+		SessionHistory archive = new SessionHistory(directory.toString());
+		Path file = directory.resolve("created-once.txt");
+		String arguments = new ObjectMapper().writeValueAsString(Map.of("path", file.toString(), "content", "changed"));
+		ChatClient local = client(prompt -> {
+			throw new AssertionError("The fallback must not replay the file action");
+		});
+		ChatClient cloud = client(prompt -> {
+			if (prompt.getInstructions().stream().anyMatch(ToolResponseMessage.class::isInstance)) {
+				return Flux.error(new IllegalStateException("Simulated provider failure after creating a file"));
+			}
+			AssistantMessage action = AssistantMessage.builder()
+					.toolCalls(List.of(new AssistantMessage.ToolCall("call-1", "function", "createFile", arguments)))
+					.build();
+			return Flux.just(new ChatResponse(List.of(new Generation(action))));
+		});
+
+		ChatService chat = chatService(archive, local, cloud);
+		chat.setForcedModel(ModelType.CLOUD_FAST);
+		List<ModelType> routes = new ArrayList<>();
+		assertThrows(IllegalStateException.class,
+				() -> chat.chat("Create a file", routes::add, text -> {}, text -> {}));
+		assertEquals(List.of(ModelType.CLOUD_FAST), routes);
+		assertEquals("changed", Files.readString(file));
 	}
 
 	@Test
@@ -111,8 +235,11 @@ class SessionHistoryTest {
 		ChatClient local = client(prompt -> Flux.just(
 				new ChatResponse(List.of(new Generation(new AssistantMessage("Local answer")))),
 				usageChunk("mock-local", 60, 12)));
-		ChatClient cloud = client(prompt -> Flux.concat(Flux.just(usageChunk("mock-fast", 25, 3)),
-				Flux.error(new IllegalStateException("Simulated provider failure"))));
+		ChatClient cloud = client(prompt -> {
+			tool(prompt, "getSystemInfo").call("{}");
+			return Flux.concat(Flux.just(usageChunk("mock-fast", 25, 3)),
+					Flux.error(new IllegalStateException("Simulated provider failure")));
+		});
 		ChatService chat = chatService(archive, local, cloud);
 		chat.setForcedModel(ModelType.CLOUD_FAST);
 
@@ -147,8 +274,15 @@ class SessionHistoryTest {
 	private ChatService chatService(SessionHistory archive, ChatClient local, ChatClient cloud) {
 		MemoryService memory = new MemoryService(null, null, directory.resolve("memory.md").toString(), 0.5, false);
 		ModelRouter router = new ModelRouter(null, 0.41, 0.56, new RouterProperties());
+		PathGuard guard = new PathGuard(directory.toString());
 		return new ChatService(local, cloud, null, router, memory, archive, new DateTimeTools(),
-				new FileTools(null, null, ""), new SystemTools(null, null), new WebSearchTools(""));
+				new FileTools(guard, null, ""), new SystemTools(guard, null), new WebSearchTools(""));
+	}
+
+	private static ToolCallback tool(Prompt prompt, String name) {
+		ToolCallingChatOptions options = (ToolCallingChatOptions) prompt.getOptions();
+		return options.getToolCallbacks().stream().filter(tool -> tool.getToolDefinition().name().equals(name))
+				.findFirst().orElseThrow();
 	}
 
 	private static ChatResponse usageChunk(String model, int input, int output) {
@@ -158,6 +292,11 @@ class SessionHistoryTest {
 
 	private static ChatClient client(Function<Prompt, Flux<ChatResponse>> stream) {
 		return ChatClient.create(new ChatModel() {
+			@Override
+			public ToolCallingChatOptions getOptions() {
+				return ToolCallingChatOptions.builder().build();
+			}
+
 			@Override
 			public ChatResponse call(Prompt prompt) {
 				throw new UnsupportedOperationException("Expected a streaming call");

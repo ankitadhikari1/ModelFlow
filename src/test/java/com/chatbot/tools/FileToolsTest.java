@@ -3,6 +3,8 @@ package com.chatbot.tools;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -90,6 +92,30 @@ class FileToolsTest {
 
 		assertTrue(tools("no\n").createFile(file.toString(), "new").startsWith("Cancelled"));
 		assertEquals("old", Files.readString(file));
+	}
+
+	@Test
+	void unavailableTrashLeavesTheFileInPlace() throws Exception {
+		Path file = Files.writeString(root.resolve("old.txt"), "x");
+
+		String result = tools("y\n").deleteFile(file.toString());
+
+		assertTrue(result.contains("Trash directory is unavailable"), result);
+		assertEquals("x", Files.readString(file));
+	}
+
+	@Test
+	void disabledTrashRequiresExplicitPermanentDeletionApproval() throws Exception {
+		Path file = Files.writeString(root.resolve("old.txt"), "x").toRealPath();
+		ActionConfirmer confirmer = mock(ActionConfirmer.class);
+		FileTools tools = new FileTools(new PathGuard(root.toString()), confirmer, "");
+		String action = "Permanently delete " + file + "?";
+		when(confirmer.confirm(action)).thenReturn(false, true);
+
+		assertTrue(tools.deleteFile(file.toString()).startsWith("Cancelled"));
+		assertTrue(Files.exists(file));
+		assertTrue(tools.deleteFile(file.toString()).startsWith("Permanently deleted"));
+		assertFalse(Files.exists(file));
 	}
 
 	@Test

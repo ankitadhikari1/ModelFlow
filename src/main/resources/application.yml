@@ -51,13 +51,14 @@ agent:
     # Fast cloud tier for web research, moderate coding, and tool-heavy tasks; strong tier uses spring.ai.openai.chat.options.model.
     fast-model: ${OPENAI_FAST_MODEL:gpt-4.1-mini}
   memory:
-    # Compact markdown file injected into every prompt as long-term memory.
+    # Compact markdown file included in local chat prompts as long-term memory.
     file: memory/memory.md
   tools:
     # Folders the file and system tools may touch (comma-separated; "~" = home).
     # Paths outside these folders are refused. Protected folders such as ~/.ssh are always refused.
     allowed-roots: ${AGENT_ALLOWED_ROOTS:${user.home}}
-    # Where deleted files go. Set to an empty folder path to delete permanently instead.
+    # Where deleted files go. An unavailable Trash prevents deletion.
+    # Set to an empty value to offer permanent deletion with explicit approval.
     trash-dir: ${user.home}/.Trash
   web:
     # Brave Search API key (https://brave.com/search/api/). Leave empty to disable webSearch.

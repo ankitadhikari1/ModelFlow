@@ -46,7 +46,7 @@ else
 fi
 
 FRAMES=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
-FLOW_COLORS=(37 38 39 33 69 99 135 141 135 99 69 33 39 38)
+FLOW_COLORS=(30 31 32 67 68 69 105 104 98 134 99 69 68 31)
 
 flow_color() { # <palette position>
   [ "$FANCY" = 1 ] || return 0
@@ -65,11 +65,31 @@ flow_text() { # <label> <palette phase>
 }
 
 print_header() {
-  echo
-  printf '  %s    ╭━━◆%s\n' "$(flow_color 1)" "$RESET"
-  printf '  %s◆━━━┫%s     %s' "$(flow_color 3)" "$RESET" "$BOLD"
-  flow_text 'ModelFlow' 2
-  printf '\n  %s    ╰━━◆%s\n\n' "$(flow_color 6)" "$RESET"
+  local logo="$PROJECT/src/main/resources/terminal-logo.txt"
+  local columns=80 row=0 left center right
+  if [ -t 1 ]; then
+    columns="$(tput cols 2>/dev/null)" || columns=80
+  fi
+
+  printf '\n'
+  if [ -r "$logo" ] && [ "$columns" -ge 36 ]; then
+    while IFS='|' read -r left center right; do
+      printf '  %s%s%s%s%s%s%s' \
+        "$(flow_color "$row")" "$left" "$(flow_color "$((5 + row))")" "$center" \
+        "$(flow_color "$((9 + row))")" "$right" "$RESET"
+      case "$row" in
+        1) printf '    %s' "$BOLD"; flow_text 'ModelFlow' 2 ;;
+        2) printf '    %sLocal & cloud AI%s' "$DIM" "$RESET" ;;
+      esac
+      printf '\n'
+      row=$((row + 1))
+    done < "$logo"
+  else
+    printf '  %s' "$BOLD"
+    flow_text 'ModelFlow' 2
+    printf '\n'
+  fi
+  printf '\n'
 }
 
 hide_cursor() { printf '%s' "$HIDE_CURSOR"; }
