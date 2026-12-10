@@ -87,7 +87,7 @@ public class RemoteChatController {
 
 	@GetMapping("/workspace/commands")
 	public List<SlashCommand> commands() {
-		return SlashCommand.ALL;
+		return SlashCommand.ALL.stream().filter(command -> !command.terminalOnly()).toList();
 	}
 
 	@PostMapping("/workspace/commands")
@@ -102,6 +102,7 @@ public class RemoteChatController {
 			return CommandResult.error(error);
 		}
 		return switch (command.name()) {
+			case SlashCommand.BROWSER_CONNECT -> CommandResult.error("Run this command in the host terminal.");
 			case "/local", "/fast", "/cloud", "/auto" -> {
 				chat.setForcedModel(command.routingOverride());
 				yield new CommandResult(CommandAction.MESSAGE, command.routingMessage(), null, null);

@@ -5,10 +5,25 @@ const view = {
   chatHeader: byId("chat-header"),
   connect: byId("connect"),
   pair: byId("pair"),
+  pairHint: byId("pair-hint"),
+  pairSubmit: byId("pair-submit"),
+  pairSwitch: byId("pair-switch"),
+  pin: byId("pin"),
+  pinLabel: byId("pin-label"),
   token: byId("token"),
+  tokenLabel: byId("token-label"),
   pairError: byId("pair-error"),
   menuToggle: byId("menu-toggle"),
   menu: byId("workspace-menu"),
+  menuVerification: byId("menu-verification"),
+  verificationDialog: byId("verification-dialog"),
+  verificationProject: byId("verification-project"),
+  verificationCommand: byId("verification-command"),
+  verificationRun: byId("verification-run"),
+  verificationStatus: byId("verification-status"),
+  verificationHistory: byId("verification-history"),
+  verificationRuns: byId("verification-runs"),
+  verificationResult: byId("verification-result"),
   signOut: byId("sign-out"),
   workspace: byId("workspace"),
   chats: byId("recents-toggle"),
@@ -96,6 +111,25 @@ const modelChoices = Array.from(view.modelOptions.children);
 const modelDescriptions = modelChoices.map((option) => option.querySelector(".model-detail").textContent);
 const recordingFormats = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"];
 const recordingLimit = 10 * 1024 * 1024;
+const markdown = window.markdownit?.({ html: false, breaks: true, linkify: true });
+const markdownSources = new WeakMap();
+
+if (markdown) {
+  markdown.renderer.rules.table_open = () => '<div class="markdown-table"><table>\n';
+  markdown.renderer.rules.table_close = () => "</table></div>\n";
+  // Table alignment uses classes because the companion's CSP blocks inline styles.
+  for (const type of ["th_open", "td_open"]) {
+    markdown.renderer.rules[type] = (tokens, index, options, _env, renderer) => {
+      const token = tokens[index];
+      const style = token.attrIndex("style");
+      if (style !== -1) {
+        const [, alignment] = token.attrs.splice(style, 1)[0];
+        token.attrSet("class", `align-${alignment.slice("text-align:".length)}`);
+      }
+      return renderer.renderToken(tokens, index, options);
+    };
+  }
+}
 
 let connected = false;
 let generation = 0;
@@ -187,6 +221,17 @@ function make(tag, className, content) {
   return element;
 }
 
+function renderMarkdown(element, source) {
+  if (markdownSources.get(element) === source) return;
+  if (markdown) {
+    element.classList.add("markdown-text");
+    element.innerHTML = markdown.render(source);
+  } else {
+    element.textContent = source;
+  }
+  markdownSources.set(element, source);
+}
+
 function rememberSelection(id) {
   const url = new URL(location.href);
   if (id) url.searchParams.set("chat", id);
@@ -201,7 +246,7 @@ function setConnected(value) {
   view.chatHeader.hidden = !value;
   view.menuToggle.hidden = !value;
   view.workspace.hidden = !value;
-  view.token.value = "";
+  setPairMethod(false);
   window.clearTimeout(timer);
   timer = undefined;
   events?.close();
@@ -217,6 +262,7 @@ function setConnected(value) {
     toggleMenu(false);
     if (view.approvalDialog.open) view.approvalDialog.close();
     if (view.usageDialog.open) view.usageDialog.close();
+    if (view.verificationDialog.open) view.verificationDialog.close();
     if (view.commandDialog.open) view.commandDialog.close();
     if (view.deleteChatDialog.open) view.deleteChatDialog.close();
     discardVoiceCapture();
@@ -264,7 +310,7 @@ function failed(error, message, expected, element = view.workspaceStatus) {
   if (expected !== generation) return;
   if (error.status === 401) {
     setConnected(false);
-    showMessage(view.pairError, "Your connection expired. Enter your access token again.", true);
+    showMessage(view.pairError, "Your connection expired. Sign in again.", true);
     return;
   }
   if (element === view.workspaceStatus) setWorkspaceStatus(message, true);
@@ -573,10 +619,9 @@ function handleComposerKey(event) {
   }
 }
 
-function bubble(author, text, pending = false) {
-  const side = author === "You" ? "user" : "model";
-  const article = make("article", `message message-${side}${pending ? " message-pending" : ""}`);
-  article.append(make("p", "message-label", author), make("p", "message-text", text));
+function userBubble(text, pending = false) {
+  const article = make("article", `message message-user${pending ? " message-pending" : ""}`);
+  article.append(make("p", "message-label", "You"), make("p", "message-text", text));
   return article;
 }
 
@@ -604,7 +649,7 @@ function thinkingBlock(open) {
   const details = make("details", "thinking");
   details.open = open;
   const summary = make("summary", "", "Thinking");
-  const text = make("p", "thinking-text");
+  const text = make("div", "thinking-text");
   const truncated = make("p", "thinking-note", "Additional thinking text was omitted.");
   details.append(summary, text, truncated);
   return { details, summary, text, truncated };
@@ -615,7 +660,7 @@ function updateThinking(block, run) {
   if (!run?.thinking) return;
   const label = run.status === "RUNNING" && !run.reply ? "Thinking…" : "Thinking";
   if (block.summary.textContent !== label) block.summary.textContent = label;
-  if (block.text.textContent !== run.thinking) block.text.textContent = run.thinking;
+  renderMarkdown(block.text, run.thinking);
   block.truncated.hidden = !run.thinkingTruncated;
 }
 
@@ -726,8 +771,10 @@ function requestTokens(usage) {
 }
 
 function savedReply(turn, index) {
-  const reply = bubble(`ModelFlow · ${answeredModel(turn)}`, turn.assistant);
-  const body = reply.querySelector(".message-text");
+  const reply = make("article", "message message-model");
+  const body = make("div", "message-text");
+  renderMarkdown(body, turn.assistant);
+  reply.append(make("p", "message-label", `ModelFlow · ${answeredModel(turn)}`), body);
   const run = completedRuns.get(index);
   if (run?.thinking) {
     const block = thinkingBlock(false);
@@ -792,13 +839,13 @@ function renderLiveRuns(runs) {
   for (const run of runs) {
     let card = liveCards.get(run.id);
     if (!card) {
-      const user = bubble("You", run.message, true);
+      const user = userBubble(run.message, true);
       const assistant = make("article", "message message-model live-reply");
       const label = make("p", "message-label");
       const thought = thinkingBlock(true);
       const tools = toolPanel(run.id);
       const fileChanges = fileChangesPanel();
-      const reply = make("p", "message-text");
+      const reply = make("div", "message-text");
       const activity = make("p", "run-activity");
       assistant.append(label, thought.details, tools, fileChanges, reply, activity);
       card = { user, assistant, label, thought, tools, fileChanges, reply, activity };
@@ -808,7 +855,7 @@ function renderLiveRuns(runs) {
     updateThinking(card.thought, run);
     renderToolActivities(card.tools, run.tools);
     renderFileChanges(card.fileChanges, run.fileChanges);
-    if (card.reply.textContent !== (run.reply || "")) showMessage(card.reply, run.reply || "");
+    renderMarkdown(card.reply, run.reply || "");
     card.reply.hidden = !run.reply;
     const status = runActivity(run);
     const activity = run.thinking && status === "Thinking…" ? "" : status;
@@ -881,9 +928,9 @@ function renderTranscript(turns, runs) {
     const nodes = view.messages.children;
     currentTurns.forEach((turn, index) => {
       if (index >= previousTurns) {
-        items.append(bubble("You", turn.user), savedReply(turn, index));
+        items.append(userBubble(turn.user), savedReply(turn, index));
       } else if (previous[index] !== turn && JSON.stringify(previous[index]) !== JSON.stringify(turn)) {
-        nodes[index * 2].replaceWith(bubble("You", turn.user));
+        nodes[index * 2].replaceWith(userBubble(turn.user));
         nodes[index * 2 + 1].replaceWith(savedReply(turn, index));
       } else if (changedActivity.has(index)) {
         nodes[index * 2 + 1].replaceWith(savedReply(turn, index));
@@ -1005,6 +1052,135 @@ function openUsage(scope = usageScope) {
   if (!view.usageDialog.open) view.usageDialog.showModal();
   refreshUsage(true);
 }
+
+const verificationLabels = {
+  RUNNING: "Running", PASSED: "Passed", FAILED: "Failed", TIMED_OUT: "Timed out", ERROR: "Couldn’t run",
+};
+let verificationReport;
+let verificationSelection;
+let verificationRenderKey;
+let verificationTimer;
+let verificationRequest = 0;
+let verificationStarting = false;
+
+function verificationDetails(title, text) {
+  const details = make("details");
+  details.append(make("summary", "", title), make("pre", "verification-output", text));
+  return details;
+}
+
+function renderVerification() {
+  const { project, command, unavailableReason, results } = verificationReport;
+  const running = results[0]?.run.status === "RUNNING";
+  view.verificationProject.textContent = project;
+  view.verificationCommand.textContent = command;
+  view.verificationCommand.hidden = Boolean(unavailableReason);
+  view.verificationRun.disabled = Boolean(unavailableReason || running || verificationStarting);
+  view.verificationRun.textContent = running || verificationStarting ? "Running…" : results.length ? "Run again" : "Run checks";
+  view.verificationHistory.hidden = results.length < 2;
+
+  const selected = results.find(({ run }) => run.id === verificationSelection) || results[0];
+  const key = JSON.stringify([results.map(({ run }) => [run.id, run.status]), selected?.run.id, selected?.freshness]);
+  if (key === verificationRenderKey) return;
+  verificationRenderKey = key;
+  view.verificationRuns.replaceChildren(...results.map(({ run }) => {
+    const option = make("option", "", `${verificationLabels[run.status]} · ${new Date(run.startedAt).toLocaleString()}`);
+    option.value = run.id;
+    option.selected = run.id === selected?.run.id;
+    return option;
+  }));
+  view.verificationResult.replaceChildren();
+  if (!selected) return;
+  const { run, freshness } = selected;
+  view.verificationResult.dataset.status = freshness === "STALE" ? "STALE" : run.status;
+  const label = freshness === "STALE" ? `${verificationLabels[run.status]} · Stale` : verificationLabels[run.status];
+  view.verificationResult.append(make("h3", "", label));
+  if (run.status === "RUNNING") return;
+  if (freshness === "STALE" || freshness === "UNKNOWN") {
+    view.verificationResult.append(make("p", "verification-meta", freshness === "STALE"
+      ? "Maven source or build files changed during or after this run. Run the checks again for the current version."
+      : "Couldn’t confirm that the current source matches this run."));
+  }
+  const elapsed = Math.max(0, Math.round((run.finishedAt - run.startedAt) / 1000));
+  const metadata = [new Date(run.finishedAt).toLocaleString(), `${elapsed}s`];
+  if (run.exitCode != null) metadata.push(`Exit ${run.exitCode}`);
+  view.verificationResult.append(make("p", "verification-meta", metadata.join(" · ")));
+  if (run.totals) {
+    const { tests, failures, errors, skipped } = run.totals;
+    view.verificationResult.append(make("p", "", [countLabel(tests, "test"), countLabel(failures, "failure"),
+      countLabel(errors, "error"), `${numberFormat.format(skipped)} skipped`].join(" · ")));
+  }
+  const output = verificationDetails("Maven output", run.output || "Maven produced no output.");
+  output.open = run.status !== "PASSED";
+  view.verificationResult.append(verificationDetails("Git changes at start", run.changes || "Working tree was clean."));
+  if (run.patch) view.verificationResult.append(verificationDetails("Tracked file diff", run.patch));
+  view.verificationResult.append(output);
+}
+
+async function refreshVerification() {
+  clearTimeout(verificationTimer);
+  const expected = generation;
+  const request = ++verificationRequest;
+  try {
+    const report = await api("/api/verification");
+    if (request !== verificationRequest || expected !== generation || !view.verificationDialog.open) return;
+    verificationReport = report;
+    renderVerification();
+    if (view.verificationStatus.dataset.source !== "start") {
+      showMessage(view.verificationStatus, report.unavailableReason || "");
+    }
+  } catch (error) {
+    if (request !== verificationRequest || !view.verificationDialog.open) return;
+    failed(error, "Couldn’t load verification results. Retrying…", expected, view.verificationStatus);
+  } finally {
+    if (request === verificationRequest && expected === generation && view.verificationDialog.open) {
+      verificationTimer = window.setTimeout(refreshVerification, 3000);
+    }
+  }
+}
+
+view.menuVerification.addEventListener("click", () => {
+  toggleMenu(false, true);
+  verificationReport = undefined;
+  verificationSelection = undefined;
+  verificationRenderKey = undefined;
+  view.verificationProject.textContent = "";
+  view.verificationCommand.hidden = view.verificationHistory.hidden = true;
+  view.verificationResult.replaceChildren();
+  view.verificationRun.disabled = true;
+  view.verificationStatus.dataset.source = "report";
+  showMessage(view.verificationStatus, "Loading checks…");
+  view.verificationDialog.showModal();
+  refreshVerification();
+});
+view.verificationDialog.addEventListener("close", () => {
+  ++verificationRequest;
+  clearTimeout(verificationTimer);
+});
+view.verificationRuns.addEventListener("change", () => {
+  verificationSelection = view.verificationRuns.value;
+  renderVerification();
+});
+view.verificationRun.addEventListener("click", async () => {
+  if (verificationStarting || !verificationReport) return;
+  const expected = generation;
+  verificationStarting = true;
+  verificationSelection = undefined;
+  view.verificationStatus.dataset.source = "report";
+  showMessage(view.verificationStatus);
+  renderVerification();
+  try {
+    await api("/api/verification", { method: "POST" });
+  } catch (error) {
+    if (error.status !== 409 && view.verificationDialog.open) {
+      view.verificationStatus.dataset.source = "start";
+      failed(error, "Couldn’t start Maven verification. Try again.", expected, view.verificationStatus);
+    }
+  } finally {
+    verificationStarting = false;
+    if (expected === generation && view.verificationDialog.open) refreshVerification();
+  }
+});
 
 function readDismissedApprovals() {
   try {
@@ -1514,24 +1690,58 @@ async function stopRun() {
   }
 }
 
+function setPairMethod(useToken) {
+  view.pin.value = view.token.value = "";
+  view.pin.hidden = view.pin.disabled = view.pinLabel.hidden = useToken;
+  view.token.hidden = view.token.disabled = view.tokenLabel.hidden = !useToken;
+  view.pairHint.textContent = useToken
+    ? "Enter the access token configured for ModelFlow on your Mac."
+    : "Enter the four-digit PIN from Terminal. Run /borwser-connect to show it again.";
+  view.pairSwitch.textContent = useToken ? "Use browser PIN instead" : "Use access token instead";
+  showMessage(view.pairError);
+}
+
+view.pairSwitch.addEventListener("click", () => {
+  const useToken = view.token.disabled;
+  setPairMethod(useToken);
+  (useToken ? view.token : view.pin).focus();
+});
+
 view.pair.addEventListener("submit", async (event) => {
   event.preventDefault();
-  const token = view.token.value.trim();
-  if (!token) return;
-  const submit = view.pair.querySelector("button");
-  submit.disabled = true;
+  if (view.pairSubmit.disabled) return;
+  const useToken = !view.token.disabled;
+  const input = useToken ? view.token : view.pin;
+  const credential = input.value.trim();
+  if (!credential) return;
+  view.pairSubmit.disabled = view.pairSwitch.disabled = true;
   showMessage(view.pairError);
+  let sessionCreated = false;
   try {
-    await api("/api/auth/session", { method: "POST", token });
+    if (useToken) {
+      await api("/api/auth/session", { method: "POST", token: credential });
+    } else {
+      await api("/api/auth/session/pin", { method: "POST", data: { pin: credential } });
+    }
+    sessionCreated = true;
     await api("/api/auth/session");
     setConnected(true);
   } catch (error) {
-    showMessage(view.pairError, error.status === 401
-      ? "Check the token and use the private HTTPS address from your Mac."
-      : "Can’t reach ModelFlow. Check that the Mac is running and try again.", true);
+    let message = "Can’t connect to ModelFlow. Check that your Mac is running and try again.";
+    if (error.status === 401) {
+      message = sessionCreated ? "The browser couldn’t keep the session. Open ModelFlow at its private HTTPS address."
+        : useToken ? "Check the access token configured on your Mac."
+          : "That PIN didn’t match. Check the four digits in Terminal.";
+    } else if (error.status === 410) {
+      message = "This PIN has already been used. Run /borwser-connect refresh in Terminal for a new one.";
+    } else if (error.status === 429) {
+      message = "Too many PIN attempts. Run /borwser-connect refresh in Terminal for a new one.";
+    }
+    showMessage(view.pairError, message, true);
+    input.focus();
   } finally {
-    view.token.value = "";
-    submit.disabled = false;
+    input.value = "";
+    view.pairSubmit.disabled = view.pairSwitch.disabled = false;
   }
 });
 
@@ -1542,7 +1752,6 @@ async function signOut() {
     if (expected === generation) {
       rememberSelection(null);
       setConnected(false);
-      showMessage(view.pairError);
     }
   } catch (error) {
     failed(error, "Couldn’t sign out. Try again when ModelFlow is reachable.", expected);

@@ -31,13 +31,15 @@ You’ll need Java 21 or later, Python 3 with `venv`, Ollama, and an OpenAI API 
 
 ### Enable the browser companion
 
-Generate a token with `openssl rand -hex 32` and save the output as `MODELFLOW_REMOTE_TOKEN` in `.env`. Start ModelFlow with the remote profile.
+Start ModelFlow with the remote profile.
 
 ```bash
 SPRING_PROFILES_ACTIVE=remote ./ModelFlow.command
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765) on the host and enter the token. The server listens on loopback by default. For access from a phone or another device, use a private HTTPS connection to the host. [Browser setup guide](browser-setup.md)
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765) on the host and enter the four-digit PIN shown for 30 seconds in the interactive terminal. Run `/borwser-connect` to show the current PIN again, or `/borwser-connect refresh` to generate a new one. Each PIN works for one sign-in and allows up to five failed attempts.
+
+To configure a backup token, generate one with `openssl rand -hex 32` and save the output as `MODELFLOW_REMOTE_TOKEN` in `.env`. The server listens on loopback by default. For access from a phone or another device, use a private HTTPS connection to the host. [Browser setup guide](browser-setup.md)
 
 ## Using ModelFlow
 
@@ -46,6 +48,7 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765) on the host and enter the to
 - **Review tool activity.** Open the tool group to see what ran. Expand **Show details** on file changes to inspect the patch. Pending approvals can be answered from either interface and expire after five minutes by default.
 - **Manage saved chats.** Use the trash icon beside a browser chat or `/delete [id]` in the terminal. Deleting requires confirmation and opens a fresh conversation if you delete the active chat.
 - **Check usage.** Open **Usage** in the browser or use `/usage` and `/usage all` to review provider-reported token counts.
+- **Verify changes.** In the browser workspace menu, choose **Verify changes** to run the host project's Maven tests. The report shows the command, Git changes, test counts, and Maven output for recent runs. Run the check again after editing source or Maven build files.
 
 Requests in the same chat run in order. Select **Stop** in the browser or press **Ctrl+C** in the interactive terminal to stop the active request. Only completed exchanges are saved. In the browser, **⌘+Enter** or **Ctrl+Enter** sends the draft. Type `/` in either interface to discover commands.
 
@@ -99,7 +102,7 @@ Set environment variables in the shell or in the project’s `.env` file.
 | Variable | Purpose |
 | --- | --- |
 | `OPENAI_API_KEY` | OpenAI client authentication. Required by the default configuration. |
-| `MODELFLOW_REMOTE_TOKEN` | Browser and API access token when the remote profile is enabled. |
+| `MODELFLOW_REMOTE_TOKEN` | Optional backup for browser sign-in and bearer token for direct API requests when the remote profile is enabled. |
 | `OPENAI_FAST_MODEL`, `OPENAI_MODEL` | Override the fast and strong cloud models. |
 | `AGENT_ALLOWED_ROOTS` | Comma-separated roots for file and system tools. Defaults to the host user’s home directory. |
 | `BRAVE_API_KEY` | Enable Brave web search. |
@@ -156,7 +159,7 @@ curl -fsS http://127.0.0.1:8001/health
 ./mvnw spring-boot:run
 ```
 
-To start the browser companion as well, run the Maven command with `SPRING_PROFILES_ACTIVE=remote` and set the token in `.env`.
+To start the browser companion as well, run the Maven command with `SPRING_PROFILES_ACTIVE=remote`.
 
 ### Build and test
 
@@ -173,7 +176,7 @@ The first command runs the suite without the live Laya evaluation. The second al
 
 ### HTTP API
 
-Send a bearer token in the `Authorization` header for direct API requests. The browser pairs using an HttpOnly session cookie. [Remote API implementation](src/main/java/com/chatbot/remote/RemoteChatController.java)
+Configure `MODELFLOW_REMOTE_TOKEN` and send it as a bearer token in the `Authorization` header for direct API requests. Browser sign-in with the PIN or backup token creates an HttpOnly session cookie. [Remote API implementation](src/main/java/com/chatbot/remote/RemoteChatController.java)
 
 | Endpoint | Operation |
 | --- | --- |

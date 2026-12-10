@@ -244,12 +244,21 @@ public class SystemTools {
 
 	static Exec run(List<String> command, Path cwd, Duration timeout, byte[] input)
 			throws IOException, InterruptedException {
+		return run(command, cwd, timeout, input, new CommandOutput(ToolText.MAX_OUTPUT_CHARS, 0));
+	}
+
+	static Exec runForVerification(List<String> command, Path cwd, Duration timeout)
+			throws IOException, InterruptedException {
+		return run(command, cwd, timeout, new byte[0], new CommandOutput(4_000, 20_000));
+	}
+
+	private static Exec run(List<String> command, Path cwd, Duration timeout, byte[] input, CommandOutput output)
+			throws IOException, InterruptedException {
 		ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
 		if (cwd != null) {
 			builder.directory(cwd.toFile());
 		}
 		Process process = builder.start();
-		CommandOutput output = new CommandOutput();
 		Thread reader = Thread.startVirtualThread(() -> output.drain(process.getInputStream()));
 		try {
 			try (var stdin = process.getOutputStream()) {
@@ -278,8 +287,16 @@ public class SystemTools {
 	}
 
 	private static final class CommandOutput {
+		private final int prefixLimit;
+		private final int tailLimit;
 		private final StringBuilder prefix = new StringBuilder();
+		private final StringBuilder tail = new StringBuilder();
 		private long omittedChars;
+
+		CommandOutput(int prefixLimit, int tailLimit) {
+			this.prefixLimit = prefixLimit;
+			this.tailLimit = tailLimit;
+		}
 
 		void drain(InputStream input) {
 			try (InputStreamReader reader = new InputStreamReader(input, StandardCharsets.UTF_8)) {
@@ -294,14 +311,17 @@ public class SystemTools {
 		}
 
 		private synchronized void append(char[] buffer, int read) {
-			int kept = Math.min(read, ToolText.MAX_OUTPUT_CHARS - prefix.length());
+			int kept = Math.min(read, prefixLimit - prefix.length());
 			prefix.append(buffer, 0, kept);
-			omittedChars += read - kept;
+			tail.append(buffer, kept, read - kept);
+			int overflow = Math.max(0, tail.length() - tailLimit);
+			tail.delete(0, overflow);
+			omittedChars += overflow;
 		}
 
 		synchronized String snapshot() {
-			return omittedChars == 0 ? prefix.toString()
-					: prefix + "\n...[truncated, " + omittedChars + " more characters]";
+			String gap = omittedChars == 0 ? "" : "\n...[truncated, " + omittedChars + " more characters]\n";
+			return prefix + (tailLimit == 0 ? gap.stripTrailing() : gap + tail);
 		}
 	}
 }

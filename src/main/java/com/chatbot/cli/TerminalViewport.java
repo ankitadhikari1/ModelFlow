@@ -37,6 +37,7 @@ final class TerminalViewport {
 	private TerminalSelection selection;
 	private TranscriptLine pressedButton;
 	private String copyNotice = "";
+	private String temporaryNotice = "";
 
 	static boolean isSupported(Terminal terminal) {
 		return terminal.getStringCapability(Capability.enter_ca_mode) != null
@@ -230,6 +231,10 @@ final class TerminalViewport {
 		copyNotice = notice;
 	}
 
+	void setTemporaryNotice(String notice) {
+		temporaryNotice = notice;
+	}
+
 	void paint(String prompt, String input, String toCursor, List<AttributedString> activity,
 			List<AttributedString> suggestions) {
 		var size = terminal.getSize();
@@ -250,9 +255,10 @@ final class TerminalViewport {
 			frame = selection.highlightedFrame();
 		}
 		List<AttributedString> rows = frame.rows();
-		if (frame.noticeRow() >= 0 && !copyNotice.isEmpty()) {
+		String notice = temporaryNotice.isEmpty() ? copyNotice : temporaryNotice;
+		if (frame.noticeRow() >= 0 && !notice.isEmpty()) {
 			rows = new ArrayList<>(rows);
-			rows.set(frame.noticeRow(), formatCopyNotice(width));
+			rows.set(frame.noticeRow(), formatNotice(notice, width));
 		}
 		if (!frame.fills().isEmpty()) {
 			rows = new ArrayList<>(rows);
@@ -298,7 +304,7 @@ final class TerminalViewport {
 		int cursorColumn = beforeCursor.getLast().columnLength();
 		int visibleInput = Math.min(inputRows.size(), Math.min(MAX_INPUT_ROWS, Math.max(1, height / 3)));
 		int inputStart = Math.max(0, cursorRow - visibleInput + 1);
-		boolean showNotice = !copyNotice.isEmpty() && height > visibleInput;
+		boolean showNotice = (!temporaryNotice.isEmpty() || !copyNotice.isEmpty()) && height > visibleInput;
 		int separatorRows = paddingRows > 0 || showNotice ? 1 : 0;
 		int composerRows = visibleInput + paddingRows + separatorRows;
 
@@ -356,9 +362,9 @@ final class TerminalViewport {
 				Math.min(screenWidth, margin + inset + cursorColumn), continuedRows, noticeRow, buttons, fills);
 	}
 
-	private AttributedString formatCopyNotice(int width) {
+	private AttributedString formatNotice(String text, int width) {
 		int screenWidth = Math.max(1, width - 1);
-		AttributedString notice = new AttributedString((width >= 16 ? "  " : "") + copyNotice);
+		AttributedString notice = new AttributedString((width >= 16 ? "  " : "") + text);
 		if (screenWidth > 1 && notice.columnLength() > screenWidth) {
 			return new AttributedStringBuilder().append(notice.columnSubSequence(0, screenWidth - 1))
 					.append('…').toAttributedString();

@@ -336,6 +336,40 @@ kbd { font-family: inherit; font-weight: 650; }
 .thinking summary { cursor: pointer; font-weight: 650; color: var(--accent); }
 .thinking-text { margin-top: 8px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
 .thinking-note { margin-top: 6px; font-size: 12px; }
+.markdown-text { min-width: 0; white-space: normal; }
+.markdown-text > * { margin: 0; }
+.markdown-text > * + * { margin-block-start: .85em; }
+.markdown-text :is(h1, h2, h3, h4, h5, h6) { line-height: 1.3; }
+.markdown-text h1 { font-size: 1.55em; }
+.markdown-text h2 { font-size: 1.32em; }
+.markdown-text h3 { font-size: 1.15em; }
+.markdown-text :is(h4, h5, h6) { font-size: 1em; }
+.markdown-text :is(ul, ol) { padding-inline-start: 1.6em; }
+.markdown-text li + li,
+.markdown-text li > * + * { margin-block-start: .3em; }
+.markdown-text blockquote { padding-inline-start: .9em; border-inline-start: 3px solid var(--line); color: var(--muted); }
+.markdown-text blockquote p + p { margin-block-start: .65em; }
+.markdown-text a { color: var(--accent); text-underline-offset: .15em; }
+.markdown-text img { max-width: 100%; height: auto; }
+.markdown-text hr { border: 0; border-block-start: 1px solid var(--line); }
+.markdown-text code { font: .9em ui-monospace, "SF Mono", Consolas, monospace; }
+.markdown-text :not(pre) > code { padding: .1em .3em; border-radius: 4px; background: var(--wash); }
+.markdown-text pre {
+  overflow-x: auto;
+  overflow-wrap: normal;
+  padding: .8em 1em;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--sidebar);
+  line-height: 1.5;
+}
+.markdown-table { overflow-x: auto; }
+.markdown-table table { border-collapse: collapse; font-size: .94em; }
+.markdown-table :is(th, td) { min-width: 5em; padding: .4em .65em; border: 1px solid var(--line); text-align: start; }
+.markdown-table th { background: var(--sidebar); }
+.markdown-table .align-left { text-align: left; }
+.markdown-table .align-center { text-align: center; }
+.markdown-table .align-right { text-align: right; }
 .file-changes,
 .diff-cards { display: grid; gap: 8px; min-width: 0; }
 .file-changes {
@@ -673,7 +707,7 @@ kbd { font-family: inherit; font-weight: 650; }
 .history-row { grid-template-columns: 1fr; gap: 4px; overflow-wrap: anywhere; }
 .command-empty { margin: 6px 8px; color: var(--muted); font-size: 14px; }
 
-.approvals, .usage-dashboard, .command-dialog, .delete-chat-dialog {
+.approvals, .usage-dashboard, .command-dialog, .delete-chat-dialog, .verification-dialog {
   width: min(calc(100% - 32px), 540px);
   max-height: min(82dvh, 710px);
   padding: 22px;
@@ -683,7 +717,39 @@ kbd { font-family: inherit; font-weight: 650; }
   color: var(--text);
   box-shadow: 0 22px 65px #0b30274a;
 }
-.approvals::backdrop, .usage-dashboard::backdrop, .command-dialog::backdrop, .delete-chat-dialog::backdrop { background: #17292566; }
+.approvals::backdrop, .usage-dashboard::backdrop, .command-dialog::backdrop, .delete-chat-dialog::backdrop,
+.verification-dialog::backdrop { background: #17292566; }
+.verification-dialog { width: min(calc(100% - 32px), 670px); }
+.verification-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.verification-controls > div { min-width: 0; }
+.verification-controls button { flex: none; }
+.verification-meta { color: var(--muted); font-size: 13px; margin-block: 5px; overflow-wrap: anywhere; }
+.verification-command, .verification-output {
+  display: block;
+  margin-block: 10px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--paper);
+  font: 12px/1.5 ui-monospace, monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.verification-output { max-height: 34dvh; overflow: auto; }
+.verification-history { display: grid; gap: 4px; margin-top: 12px; }
+.verification-history label { font-size: 13px; font-weight: 650; }
+.verification-history select {
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--white);
+  color: var(--text);
+}
+.verification-result { display: grid; gap: 8px; margin-block: 12px; }
+.verification-result[data-status="FAILED"] h3, .verification-result[data-status="ERROR"] h3,
+.verification-result[data-status="TIMED_OUT"] h3 { color: var(--error); }
+.verification-result[data-status="PASSED"] h3 { color: var(--accent); }
+.verification-result summary { cursor: pointer; }
 .delete-chat-dialog { width: min(calc(100% - 32px), 420px); }
 .delete-chat-dialog h2 { font-size: 22px; letter-spacing: -.035em; }
 .delete-chat-dialog p { margin-top: 10px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }

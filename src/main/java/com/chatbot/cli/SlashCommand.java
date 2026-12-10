@@ -8,6 +8,7 @@ import com.chatbot.router.ModelType;
 public record SlashCommand(String name, String description, boolean takesArgument) {
 
 	static final int NAME_COLUMN_WIDTH = 12;
+	public static final String BROWSER_CONNECT = "/borwser-connect";
 	public static final List<SlashCommand> ALL = List.of(
 			new SlashCommand("/help", "Show the command list"),
 			new SlashCommand("/listen", "Speak a message (press Enter to stop)"),
@@ -28,11 +29,17 @@ public record SlashCommand(String name, String description, boolean takesArgumen
 			new SlashCommand("/delete", "Delete this chat or use /delete <id>", true),
 			new SlashCommand("/new", "Start a new conversation"),
 			new SlashCommand("/clear", "Start a new conversation"),
+			new SlashCommand(BROWSER_CONNECT, "Show the browser PIN"),
+			new SlashCommand(BROWSER_CONNECT + " refresh", "Generate a new browser PIN"),
 			new SlashCommand("/exit", "End the session"),
 			new SlashCommand("/quit", "End the session"));
 
 	private SlashCommand(String name, String description) {
 		this(name, description, false);
+	}
+
+	public boolean terminalOnly() {
+		return name.equals(BROWSER_CONNECT) || name.equals(BROWSER_CONNECT + " refresh");
 	}
 
 	public static Invocation parse(String text) {

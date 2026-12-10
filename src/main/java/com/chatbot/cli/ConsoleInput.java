@@ -2,6 +2,7 @@ package com.chatbot.cli;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Scanner;
@@ -130,6 +131,13 @@ public class ConsoleInput {
 		}
 		current.setStatus(text);
 		return true;
+	}
+
+	void showTemporaryNotice(String text, Duration duration) {
+		CommandLineEditor current = editor;
+		if (current != null) {
+			current.showTemporaryNotice(text, duration);
+		}
 	}
 
 	public boolean hasLineEditor() {

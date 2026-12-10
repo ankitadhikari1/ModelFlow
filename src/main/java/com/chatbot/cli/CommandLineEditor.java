@@ -5,6 +5,7 @@ import java.awt.datatransfer.StringSelection;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.text.BreakIterator;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.LinkedHashMap;
@@ -39,7 +40,11 @@ final class CommandLineEditor extends LineReaderImpl {
 	private final ClipboardWriter clipboard;
 	private final ScheduledExecutorService clipboardTasks = Executors.newSingleThreadScheduledExecutor(
 			Thread.ofPlatform().name("modelflow-clipboard").daemon().factory());
+	private final ScheduledExecutorService displayTasks = Executors.newSingleThreadScheduledExecutor(
+			Thread.ofPlatform().name("modelflow-terminal-notice").daemon().factory());
 	private ScheduledFuture<?> noticeExpiry;
+	private ScheduledFuture<?> temporaryNoticeExpiry;
+	private long temporaryNoticeVersion;
 	private String composerLabel = "You ❯ ";
 	private boolean clearingInput;
 	private boolean commandPrompt;
@@ -49,6 +54,7 @@ final class CommandLineEditor extends LineReaderImpl {
 	private int selected;
 	private final StringBuilder outputLine = new StringBuilder();
 	private String status = "";
+	private String temporaryNotice = "";
 
 	private record ApprovalOption(String action, Predicate<Boolean> decide) {}
 	private final LinkedHashMap<UUID, ApprovalOption> approvals = new LinkedHashMap<>();
@@ -286,9 +292,13 @@ final class CommandLineEditor extends LineReaderImpl {
 			if (normalPost == null) {
 				boolean menu = hasMenu();
 				String preview = outputLine.isEmpty() ? status : outputLine.toString();
-				if (menu || !preview.isEmpty()) {
+				if (menu || !preview.isEmpty() || !temporaryNotice.isEmpty()) {
 					post = () -> {
 						AttributedStringBuilder display = new AttributedStringBuilder();
+						if (!temporaryNotice.isEmpty() && getTerminal().getHeight() != 1) {
+							display.append(temporaryNotice);
+							if (!preview.isEmpty() || menu) display.append('\n');
+						}
 						if (!preview.isEmpty() && getTerminal().getHeight() != 1) {
 							display.append(AttributedString.fromAnsi(preview));
 							if (menu) {
@@ -376,15 +386,45 @@ final class CommandLineEditor extends LineReaderImpl {
 	}
 
 	void closeViewport() {
-		if (viewport != null) {
-			lock.lock();
-			try {
-				clipboardTasks.shutdownNow();
+		lock.lock();
+		try {
+			displayTasks.shutdownNow();
+			clipboardTasks.shutdownNow();
+			if (viewport != null) {
 				viewport.close();
-			} finally {
-				lock.unlock();
 			}
+		} finally {
+			lock.unlock();
 		}
+	}
+
+	void showTemporaryNotice(String text, Duration duration) {
+		lock.lock();
+		try {
+			if (displayTasks.isShutdown()) return;
+			if (temporaryNoticeExpiry != null) temporaryNoticeExpiry.cancel(false);
+			long version = ++temporaryNoticeVersion;
+			setTemporaryNotice(text);
+			temporaryNoticeExpiry = displayTasks.schedule(() -> expireTemporaryNotice(version),
+					duration.toNanos(), TimeUnit.NANOSECONDS);
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	private void expireTemporaryNotice(long version) {
+		lock.lock();
+		try {
+			if (!displayTasks.isShutdown() && version == temporaryNoticeVersion) setTemporaryNotice("");
+		} finally {
+			lock.unlock();
+		}
+	}
+
+	private void setTemporaryNotice(String text) {
+		if (viewport != null) viewport.setTemporaryNotice(text);
+		else temporaryNotice = text;
+		if (viewport != null || isReading()) redisplay(true);
 	}
 
 	void resetTranscript() {
@@ -559,7 +599,7 @@ final class CommandLineEditor extends LineReaderImpl {
 
 	private int previewRows() {
 		if (viewport == null) {
-			return status.isEmpty() && outputLine.isEmpty() ? 0 : 1;
+			return (status.isEmpty() && outputLine.isEmpty() ? 0 : 1) + (temporaryNotice.isEmpty() ? 0 : 1);
 		}
 		return (status.isEmpty() ? 0 : 1) + (outputLine.isEmpty() ? 0 : 1);
 	}
@@ -585,7 +625,7 @@ final class CommandLineEditor extends LineReaderImpl {
 		for (int index = start; index < start + limit; index++) {
 			SlashCommand command = matches.get(index);
 			String row = (index == selected ? "  › " : "    ")
-					+ command.name() + " ".repeat(SlashCommand.NAME_COLUMN_WIDTH - command.name().length())
+					+ command.name() + " ".repeat(Math.max(1, SlashCommand.NAME_COLUMN_WIDTH - command.name().length()))
 					+ command.description();
 			appendRow(menu, row, index == selected ? selectedStyle : AttributedStyle.DEFAULT, width);
 			menu.append('\n');

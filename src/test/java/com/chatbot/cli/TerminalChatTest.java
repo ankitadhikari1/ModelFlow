@@ -1,18 +1,25 @@
 package com.chatbot.cli;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import com.chatbot.remote.CompanionPin;
 import com.chatbot.router.ModelType;
 import com.chatbot.tools.ActionConfirmer;
 import com.chatbot.tools.ToolText;
@@ -187,6 +194,30 @@ class TerminalChatTest {
 		assertTrue(narrow.contains("ModelFlow"), narrow);
 		assertTrue(!narrow.contains("██▛█▄"), narrow);
 		assertEquals(stripAnsi(wide), wide);
+	}
+
+	@Test
+	void browserConnectShowsTheCurrentPinAndCanRefreshIt() {
+		ConsoleInput console = mock(ConsoleInput.class);
+		when(console.openInteractive()).thenReturn(true);
+		when(console.hasLineEditor()).thenReturn(true);
+		when(console.readChatLine(anyString())).thenReturn("/borwser-connect", "/borwser-connect refresh", "/exit");
+		CompanionPin pin = new CompanionPin();
+		String original = pin.availableCode().orElseThrow();
+		TerminalChat terminal = new TerminalChat(null, console, null, null, null, false);
+		terminal.setCompanionPin(pin);
+
+		terminal.run();
+
+		String refreshed = pin.availableCode().orElseThrow();
+		assertNotEquals(original, refreshed);
+		var ordered = inOrder(console);
+		ordered.verify(console).openInteractive();
+		ordered.verify(console).showTemporaryNotice("Browser PIN: " + original, Duration.ofSeconds(30));
+		ordered.verify(console).readChatLine(anyString());
+		ordered.verify(console).showTemporaryNotice("Browser PIN: " + original, Duration.ofSeconds(30));
+		ordered.verify(console).readChatLine(anyString());
+		ordered.verify(console).showTemporaryNotice("Browser PIN: " + refreshed, Duration.ofSeconds(30));
 	}
 
 	private static String runStartup(int columns) {

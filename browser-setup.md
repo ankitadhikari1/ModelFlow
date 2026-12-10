@@ -2,17 +2,7 @@
 
 Your Mac hosts ModelFlow and opens the terminal chat. The terminal and website share one active conversation. You can start a chat, reopen a saved conversation, send messages, and respond to approval requests from either device.
 
-## 1. Set the access token on your Mac
-
-Use the existing `MODELFLOW_REMOTE_TOKEN` in the repository’s `.env`. If you need to create one, run this command and copy the output.
-
-```bash
-openssl rand -hex 32
-```
-
-Save it as `MODELFLOW_REMOTE_TOKEN` in `.env`.
-
-## 2. Start the terminal chat and website together
+## 1. Start the terminal chat and website together
 
 If the browser-only instance is running from an earlier setup, stop it in its launch window first. Remove `CHATBOT_CLI_ENABLED=false` if you saved that setting. Open Terminal on the Mac, run the following commands, and leave the window open.
 
@@ -21,7 +11,11 @@ cd ~/Desktop/DecisionDrivenChatbot
 SPRING_PROFILES_ACTIVE=remote ./ModelFlow.command
 ```
 
-Check that the ModelFlow chat prompt appears in Terminal. On the same Mac, open `http://127.0.0.1:8765`, enter your access token, and select **Connect**. [ModelFlow remote API settings](README.md#remote-api)
+On the same Mac, open `http://127.0.0.1:8765`, enter the four digits shown next to **Browser PIN** in Terminal, and select **Connect**. The display hides after 30 seconds. Run `/borwser-connect` to show the current PIN for another 30 seconds. Run `/borwser-connect refresh` to generate a new PIN, including after a successful sign-in or five failed attempts.
+
+## 2. Configure a backup token (optional)
+
+If `MODELFLOW_REMOTE_TOKEN` is already set in `.env`, choose **Use access token instead** and enter that token. To set one up, run `openssl rand -hex 32`, save the output as `MODELFLOW_REMOTE_TOKEN` in `.env`, and restart ModelFlow.
 
 ## 3. Open the website from your phone (optional)
 
@@ -33,7 +27,7 @@ Check that the ModelFlow chat prompt appears in Terminal. On the same Mac, open 
    ```
 
    Follow any prompt to enable HTTPS. If Terminal can’t find `tailscale` after you install the Mac app, use `/Applications/Tailscale.app/Contents/MacOS/Tailscale` in its place. [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) · [Tailscale CLI on macOS](https://tailscale.com/docs/reference/tailscale-cli?tab=macos)
-3. Copy the `https://…ts.net` address printed by Tailscale. Open it in your phone’s browser, enter your ModelFlow access token, and tap **Connect**. In Safari, you can optionally add the website to your Home Screen from the Share menu.
+3. Copy the `https://…ts.net` address printed by Tailscale. Open it in your phone’s browser, enter the browser PIN or backup token, and tap **Connect**. In Safari, you can optionally add the website to your Home Screen from the Share menu.
 
 ## 4. Use the shared chat from either device
 

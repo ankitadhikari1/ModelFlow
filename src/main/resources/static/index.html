@@ -9,6 +9,7 @@
   <link rel="icon" href="/icon-192.png" type="image/png">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="stylesheet" href="/companion.css">
+  <script src="/vendor/markdown-it-15.0.3.min.js" defer></script>
   <script src="/companion.js" defer></script>
 </head>
 <body>
@@ -24,6 +25,7 @@
         <button id="menu-approvals" class="quiet menu-item" type="button" aria-haspopup="dialog">
           Approvals<span id="menu-approval-count" class="count" hidden></span>
         </button>
+        <button id="menu-verification" class="quiet menu-item" type="button" aria-haspopup="dialog">Verify changes</button>
         <button id="sign-out" class="quiet menu-item menu-sign-out" type="button">Sign out</button>
       </nav>
     </div>
@@ -57,10 +59,15 @@
     <form id="pair" class="pair-card">
       <img class="pair-mark" src="/icon-192.png" alt="" width="52" height="52">
       <h1>Connect to ModelFlow</h1>
-      <p>Enter the access token from ModelFlow on your Mac.</p>
-      <label for="token">Access token</label>
-      <input id="token" type="password" required autocomplete="off" autocapitalize="none" spellcheck="false">
-      <button class="primary" type="submit">Connect</button>
+      <p id="pair-hint">Enter the four-digit PIN from Terminal. Run /borwser-connect to show it again.</p>
+      <label id="pin-label" for="pin">Browser PIN</label>
+      <input id="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required
+             autocomplete="one-time-code" aria-describedby="pair-hint">
+      <label id="token-label" for="token" hidden>Access token</label>
+      <input id="token" type="password" required autocomplete="off" autocapitalize="none" spellcheck="false"
+             aria-describedby="pair-hint" hidden disabled>
+      <button id="pair-submit" class="primary" type="submit">Connect</button>
+      <button id="pair-switch" class="quiet" type="button">Use access token instead</button>
       <p id="pair-error" class="form-error" role="alert" hidden></p>
     </form>
   </main>
@@ -249,6 +256,25 @@
         </div>
       </section>
     </div>
+  </dialog>
+
+  <dialog id="verification-dialog" class="verification-dialog" aria-labelledby="verification-title">
+    <header class="dialog-head">
+      <h2 id="verification-title">Verify changes</h2>
+      <form method="dialog"><button class="quiet" type="submit" autofocus>Close</button></form>
+    </header>
+    <div class="verification-controls">
+      <div><h3>Maven tests</h3><p id="verification-project" class="verification-meta"></p></div>
+      <button id="verification-run" class="primary" type="button" disabled>Run checks</button>
+    </div>
+    <code id="verification-command" class="verification-command" hidden></code>
+    <p id="verification-status" class="usage-status" role="status" hidden></p>
+    <div class="verification-history" id="verification-history" hidden>
+      <label for="verification-runs">Recent runs</label>
+      <select id="verification-runs"></select>
+    </div>
+    <div id="verification-result" class="verification-result"></div>
+    <p class="verification-meta">Live integration tests are skipped in this check.</p>
   </dialog>
 
   <noscript><p class="no-script">Turn on JavaScript in Safari to use ModelFlow.</p></noscript>

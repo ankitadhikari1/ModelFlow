@@ -97,6 +97,7 @@ class RemoteChatControllerTest {
 		command(harness, previous, "/auto");
 		assertNull(harness.chat.getForcedModel());
 		command(harness, previous, "/unknown some words").andExpect(jsonPath("$.action").value("ERROR"));
+		command(harness, previous, "/borwser-connect refresh").andExpect(jsonPath("$.action").value("ERROR"));
 		command(harness, previous, "/local extra").andExpect(jsonPath("$.action").value("ERROR"));
 		command(harness, previous, "/usage all").andExpect(jsonPath("$.action").value("USAGE_ALL"));
 		command(harness, previous, "/history").andExpect(jsonPath("$.sessions[0].id").value(previous));

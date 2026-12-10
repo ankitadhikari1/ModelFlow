@@ -60,6 +60,12 @@ class RemoteProfileTest {
 					HttpResponse.BodyHandlers.ofString());
 			assertEquals(200, shell.statusCode());
 			assertTrue(shell.body().contains("Connect to ModelFlow"));
+			String parserPath = "/vendor/markdown-it-15.0.3.min.js";
+			assertTrue(shell.body().contains("src=\"" + parserPath + "\""));
+			HttpResponse<Void> parser = client.send(HttpRequest.newBuilder(URI.create(root + parserPath)).build(),
+					HttpResponse.BodyHandlers.discarding());
+			assertEquals(200, parser.statusCode());
+			assertTrue(parser.headers().firstValue("Content-Type").orElseThrow().contains("javascript"));
 			HttpResponse<Void> illustration = client.send(HttpRequest.newBuilder(URI.create(root + "/chat-welcome.webp")).build(),
 					HttpResponse.BodyHandlers.discarding());
 			assertEquals(200, illustration.statusCode());

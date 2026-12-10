@@ -9,6 +9,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayDeque;
@@ -32,6 +33,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
 
+import com.chatbot.remote.CompanionPin;
 import com.chatbot.router.ModelType;
 import com.chatbot.service.ChatControl;
 import com.chatbot.service.ChatRun;
@@ -65,6 +67,7 @@ public class TerminalChat implements CommandLineRunner {
 	private static final String OUTER_MARGIN = "  ";
 	private static final String RAIL_INDENT = "      ";
 	private static final String CONTENT_INDENT = "        ";
+	private static final Duration BROWSER_PIN_VISIBILITY = Duration.ofSeconds(30);
 
 	private static final String[] SPINNER_FRAMES = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" };
 	private static final int[] FLOW_COLORS = { 30, 31, 32, 67, 68, 69, 105, 104, 98, 134, 99, 69, 68, 31 };
@@ -109,9 +112,15 @@ public class TerminalChat implements CommandLineRunner {
 	private volatile boolean waitingForInput;
 	private volatile Turn activeTurn;
 	private volatile BrowserTerminalView browserTerminal;
+	private CompanionPin companionPin;
 
 	@Value("${chatbot.cli.enabled:true}")
 	private boolean cliEnabled = true;
+
+	@Autowired(required = false)
+	void setCompanionPin(CompanionPin companionPin) {
+		this.companionPin = companionPin;
+	}
 
 	TerminalChat(ChatService chatService, ConsoleInput console, MicrophoneRecorder microphone,
 			SpeechToText speechToText, TextToSpeech textToSpeech, boolean speakReplies) {
@@ -175,6 +184,9 @@ public class TerminalChat implements CommandLineRunner {
 		}
 		boolean interactive = console.openInteractive();
 		printHeader(interactive);
+		if (interactive && companionPin != null) {
+			companionPin.availableCode().ifPresent(this::showBrowserPin);
+		}
 		if (interactive && chatService != null) {
 			browserTerminal = new BrowserTerminalView();
 			chatService.setBrowserView(browserTerminal);
@@ -239,7 +251,9 @@ public class TerminalChat implements CommandLineRunner {
 				if ("/exit".equals(input.command()) || "/quit".equals(input.command())) {
 					return;
 				}
-				if ("/listen".equals(input.command())) {
+				if (SlashCommand.BROWSER_CONNECT.equals(input.command())) {
+					browserConnect(input.text());
+				} else if ("/listen".equals(input.command())) {
 					if (session.busy()) {
 						notice("Voice recording is available when the current work and queue are idle.");
 					} else {
@@ -481,6 +495,10 @@ public class TerminalChat implements CommandLineRunner {
 
 		case "/help":
 			printHelp();
+			return true;
+
+		case SlashCommand.BROWSER_CONNECT:
+			browserConnect(argument);
 			return true;
 
 		case "/clear":
@@ -1317,6 +1335,31 @@ public class TerminalChat implements CommandLineRunner {
 		console.println();
 	}
 
+	private void browserConnect(String argument) {
+		String refreshCommand = SlashCommand.BROWSER_CONNECT + " refresh";
+		if (companionPin == null) {
+			printWarning("Start ModelFlow with the remote profile to enable browser sign-in.");
+		} else if (!console.hasLineEditor()) {
+			printWarning("Open ModelFlow in an interactive terminal to view or refresh the browser PIN.");
+		} else if (argument.equalsIgnoreCase("refresh")) {
+			showBrowserPin(companionPin.refresh());
+		} else if (argument.isBlank()) {
+			var code = companionPin.availableCode();
+			if (code.isPresent()) {
+				printInfo("To generate a new browser PIN, run " + refreshCommand + ".");
+				showBrowserPin(code.get());
+			} else {
+				printInfo("Run " + refreshCommand + " to generate a new browser PIN.");
+			}
+		} else {
+			printWarning("Use " + SlashCommand.BROWSER_CONNECT + " or " + refreshCommand + ".");
+		}
+	}
+
+	private void showBrowserPin(String code) {
+		console.showTemporaryNotice("Browser PIN: " + code, BROWSER_PIN_VISIBILITY);
+	}
+
 	private void printBrand() {
 		String wordmark = bold + flow("ModelFlow", 2) + reset;
 		String description = dim + "Local & cloud AI" + reset;
@@ -1363,7 +1406,8 @@ public class TerminalChat implements CommandLineRunner {
 	}
 
 	private String commandRow(String command, String description) {
-		return RAIL_INDENT + bold + flow(command, 1) + " ".repeat(SlashCommand.NAME_COLUMN_WIDTH - command.length()) + dim + description + reset;
+		return RAIL_INDENT + bold + flow(command, 1)
+				+ " ".repeat(Math.max(1, SlashCommand.NAME_COLUMN_WIDTH - command.length())) + dim + description + reset;
 	}
 
 	private String prompt() {
