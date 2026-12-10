@@ -20,9 +20,12 @@ public record SlashCommand(String name, String description, boolean takesArgumen
 			new SlashCommand("/diff", "Show the latest file changes"),
 			new SlashCommand("/usage", "Show session token usage by model"),
 			new SlashCommand("/usage all", "Show token usage across saved sessions"),
+			new SlashCommand("/private", "Exclude upcoming exchanges from shared session context"),
+			new SlashCommand("/public", "Resume sharing upcoming exchanges across models"),
 			new SlashCommand("/privacy", "Exclude the last exchange or send /privacy <message>", true),
 			new SlashCommand("/history", "List saved sessions"),
 			new SlashCommand("/resume", "Open a saved session by ID", true),
+			new SlashCommand("/delete", "Delete this chat or use /delete <id>", true),
 			new SlashCommand("/new", "Start a new conversation"),
 			new SlashCommand("/clear", "Start a new conversation"),
 			new SlashCommand("/exit", "End the session"),
@@ -35,6 +38,11 @@ public record SlashCommand(String name, String description, boolean takesArgumen
 	public static Invocation parse(String text) {
 		String[] parts = text.strip().split("\\s+", 2);
 		return new Invocation(parts[0], parts.length == 2 ? parts[1] : "");
+	}
+
+	public static String privacyModeMessage(boolean enabled) {
+		return enabled ? "Private mode is on. New exchanges stay out of future model context. Use /public to resume sharing."
+				: "Private mode is off. New exchanges are shared across models in this session.";
 	}
 
 	public record Invocation(String enteredName, String argument) {

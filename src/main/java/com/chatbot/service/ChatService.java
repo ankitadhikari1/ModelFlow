@@ -17,6 +17,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import org.slf4j.Logger;
@@ -68,7 +69,7 @@ public class ChatService {
 	private final ConcurrentHashMap<UUID, Conversation> conversations = new ConcurrentHashMap<>();
 	private final LinkedHashMap<UUID, ChatRun> runs = new LinkedHashMap<>();
 	private final AtomicLong workspaceRevision = new AtomicLong();
-	private volatile Conversation terminalConversation = new Conversation(UUID.randomUUID(), List.of(), 0, Instant.now());
+	private final AtomicReference<Conversation> terminalConversation = new AtomicReference<>(newConversation());
 	private volatile ModelType forcedModel;
 	private volatile BrowserView browserView;
 
@@ -149,20 +150,19 @@ public class ChatService {
 
 	public synchronized ChatResult chat(String message, Consumer<ModelType> onRoute, Consumer<String> onThinking,
 			Consumer<String> onToken, Consumer<String> onProgress, ChatControl control) {
-		return chatInConversation(terminalConversation, message, onRoute, onThinking, onToken, onProgress, control);
+		return chatInConversation(activeConversation(), message, onRoute, onThinking, onToken, onProgress, control);
 	}
 
 	public synchronized ChatResult chat(UUID sessionId, String message, Consumer<ModelType> onRoute,
 			Consumer<String> onThinking, Consumer<String> onToken, Consumer<String> onProgress, ChatControl control)
 			throws IOException {
-		Conversation conversation = sessionId == null ? terminalConversation : conversationById(sessionId);
+		Conversation conversation = sessionId == null ? activeConversation() : conversationById(sessionId);
 		return chatInConversation(conversation, message, onRoute, onThinking, onToken, onProgress, control);
 	}
 
 	private ChatResult chatInConversation(Conversation conversation, String message, Consumer<ModelType> onRoute,
 			Consumer<String> onThinking, Consumer<String> onToken, Consumer<String> onProgress, ChatControl control) {
-		conversations.putIfAbsent(conversation.id, conversation);
-		QueuedRun queued = conversation.enqueue(registerRun(conversation.id, message, true, control));
+		QueuedRun queued = enqueue(conversation, conversation.id, message, true, control);
 		return execute(conversation, queued, message, onRoute, onThinking, onToken, onProgress, control, forcedModel);
 	}
 
@@ -188,7 +188,7 @@ public class ChatService {
 		Conversation conversation = conversationById(sessionId);
 		ChatControl control = new ChatControl(null, localThinking, privateContext);
 		ModelType modelOverride = forcedModel;
-		QueuedRun queued = conversation.enqueue(registerRun(sessionId, message, false, control));
+		QueuedRun queued = enqueue(conversation, sessionId, message, false, control);
 		Thread.startVirtualThread(() -> {
 			try {
 				execute(conversation, queued, message, model -> {}, text -> {}, text -> {},
@@ -198,6 +198,20 @@ public class ChatService {
 			}
 		});
 		return queued.run().id();
+	}
+
+	private QueuedRun enqueue(Conversation conversation, UUID sessionId, String message, boolean terminal, ChatControl control) {
+		synchronized (conversation) {
+			sessionHistory.requireAvailable(sessionId);
+			boolean privateContext;
+			try {
+				privateContext = control.privateContext() || sessionHistory.privateMode(conversation.id);
+			} catch (IOException exception) {
+				throw new IllegalStateException("Could not check the session's privacy settings.", exception);
+			}
+			conversations.putIfAbsent(conversation.id, conversation);
+			return conversation.enqueue(registerRun(sessionId, message, terminal, control), privateContext);
+		}
 	}
 
 	private ChatResult execute(Conversation conversation, QueuedRun queued, String message,
@@ -217,7 +231,7 @@ public class ChatService {
 			changed();
 			control.showStarted();
 			BrowserView view = browserView;
-			if (!run.terminal() && view != null && conversation == terminalConversation) {
+			if (!run.terminal() && view != null && conversation == terminalConversation.get()) {
 				browserReply = view.replyStarted(conversation.id, message);
 			}
 			BrowserReply reply = browserReply;
@@ -246,7 +260,7 @@ public class ChatService {
 				run.append(text);
 				changed();
 				token.accept(text);
-			}, progress, control, run);
+			}, progress, control, run, queued.privateContext());
 			control.close();
 			run.update(conversation.id, Status.COMPLETED, result.response(), result.historyWarning());
 			changed();
@@ -290,7 +304,7 @@ public class ChatService {
 
 	private ChatResult runChat(Conversation conversation, ModelType modelOverride, String message,
 			Consumer<ModelType> onRoute, Consumer<String> onThinking,
-			Consumer<String> onToken, Consumer<String> onProgress, ChatControl control, ChatRun run) {
+			Consumer<String> onToken, Consumer<String> onProgress, ChatControl control, ChatRun run, boolean privateContext) {
 		List<SessionHistory.Turn> turns;
 		try {
 			turns = sessionHistory.syncPrivacy(conversation.id, conversation.turns, conversation.savedTurns);
@@ -388,10 +402,13 @@ public class ChatService {
 		List<ModelUsage> requestUsage = usage.snapshot();
 		List<FileChange> fileChanges = run.fileChanges();
 		List<SessionHistory.Turn> updatedTurns = new ArrayList<>(turns);
-		updatedTurns.add(new SessionHistory.Turn(message, answer, selectedModel, requestUsage, control.privateContext(),
+		updatedTurns.add(new SessionHistory.Turn(message, answer, selectedModel, requestUsage, privateContext,
 				fileChanges));
-		String historyWarning = saveTurns(conversation, List.copyOf(updatedTurns));
-		if (!control.privateContext()) {
+		String historyWarning;
+		synchronized (conversation) {
+			historyWarning = saveTurns(conversation, List.copyOf(updatedTurns));
+		}
+		if (!privateContext) {
 			memoryService.processMessage(message);
 		}
 
@@ -406,7 +423,7 @@ public class ChatService {
 			} catch (SessionHistory.ConflictException conflict) {
 				UUID originalId = conversation.id;
 				UUID forkId = UUID.randomUUID();
-				turns = sessionHistory.save(forkId, conflict.turns(), conflict.sharedTurns(), 0);
+				turns = sessionHistory.save(forkId, conflict.turns(), conflict.sharedTurns(), 0, conflict.privateMode());
 				conversation.inheritedTurns = conflict.sharedTurns();
 				conversation.id = forkId;
 				conversations.put(forkId, conversation);
@@ -560,16 +577,56 @@ public class ChatService {
 	}
 
 	public synchronized void clearHistory() {
-		terminalConversation = new Conversation(UUID.randomUUID(), List.of(), 0, Instant.now());
+		terminalConversation.set(newConversation());
 		changed();
 	}
 
 	public synchronized List<SessionHistory.Turn> sessionTurns() {
-		return terminalConversation.turns;
+		return activeConversation().turns;
+	}
+
+	public UUID resolveSessionId(String id) throws IOException {
+		return sessionHistory.load(id).id();
+	}
+
+	public boolean deleteSession(UUID id) throws IOException {
+		Conversation conversation = conversationById(id);
+		Conversation replacement = null;
+		synchronized (conversation) {
+			if (!id.equals(conversation.id)) {
+				throw new IllegalArgumentException("Session not found.");
+			}
+			if (!conversation.tail.isDone()) {
+				throw new IllegalStateException("Wait for the chat’s requests to finish or stop them before deleting it.");
+			}
+			Conversation fresh = newConversation();
+			sessionHistory.delete(id);
+			conversations.remove(id, conversation);
+			synchronized (runs) {
+				runs.values().removeIf(run -> run.snapshot().sessionId().equals(id));
+			}
+			if (terminalConversation.compareAndSet(conversation, fresh)) {
+				replacement = fresh;
+			}
+		}
+		changed();
+		BrowserView view = browserView;
+		if (view != null && replacement != null) {
+			view.sessionDeleted(replacement.id);
+		}
+		return replacement != null;
+	}
+
+	public void setPrivateMode(UUID sessionId, boolean enabled) throws IOException {
+		Conversation conversation = sessionId == null ? activeConversation() : conversationById(sessionId);
+		synchronized (conversation) {
+			sessionHistory.setPrivateMode(conversation.id, enabled);
+		}
+		changed();
 	}
 
 	public void excludeLatestTurn(UUID sessionId) throws IOException {
-		Conversation conversation = sessionId == null ? terminalConversation : conversationById(sessionId);
+		Conversation conversation = sessionId == null ? activeConversation() : conversationById(sessionId);
 		synchronized (conversation) {
 			if (!conversation.tail.isDone()) {
 				throw new IllegalStateException("Wait for requests in this chat to finish, then use /privacy.");
@@ -613,9 +670,9 @@ public class ChatService {
 	}
 
 	public synchronized List<SessionHistory.Turn> resumeSession(String id) throws IOException {
-		terminalConversation = savedConversation(id);
-		changed();
-		return terminalConversation.turns;
+		Conversation conversation = savedConversation(id);
+		activate(conversation);
+		return conversation.turns;
 	}
 
 	public UUID createWorkspaceSession() throws IOException {
@@ -642,19 +699,45 @@ public class ChatService {
 	}
 
 	private void selectWorkspaceConversation(Conversation conversation) {
-		if (conversation == terminalConversation) {
+		if (!activate(conversation)) {
 			return;
 		}
-		terminalConversation = conversation;
-		changed();
 		BrowserView view = browserView;
 		if (view != null) {
 			view.sessionSelected(conversation.id, conversation.turns);
 		}
 	}
 
+	private boolean activate(Conversation conversation) {
+		synchronized (conversation) {
+			sessionHistory.requireAvailable(conversation.id);
+			if (terminalConversation.getAndSet(conversation) == conversation) {
+				return false;
+			}
+		}
+		changed();
+		return true;
+	}
+
+	private Conversation activeConversation() {
+		Conversation active = terminalConversation.get();
+		while (sessionHistory.isDeleted(active.id)) {
+			synchronized (active) {
+				if (sessionHistory.isDeleted(active.id) && terminalConversation.compareAndSet(active, newConversation())) {
+					changed();
+				}
+			}
+			active = terminalConversation.get();
+		}
+		return active;
+	}
+
+	private static Conversation newConversation() {
+		return new Conversation(UUID.randomUUID(), List.of(), 0, Instant.now());
+	}
+
 	public Workspace workspace(UUID knownSession, int knownTurns) {
-		Conversation conversation = terminalConversation;
+		Conversation conversation = activeConversation();
 		UUID id = conversation.id;
 		// Completed patches travel with the transcript. Avoid resending them on each workspace poll.
 		int firstNewTurn = id.equals(knownSession) ? knownTurns : 0;
@@ -668,11 +751,11 @@ public class ChatService {
 	}
 
 	public UUID activeSessionId() {
-		return terminalConversation.id;
+		return activeConversation().id;
 	}
 
 	public UUID retainActiveSession() {
-		Conversation active = terminalConversation;
+		Conversation active = activeConversation();
 		UUID id = active.id;
 		conversations.putIfAbsent(id, active);
 		return id;
@@ -703,7 +786,7 @@ public class ChatService {
 			summaries.put(summary.id(), summary);
 		}
 		conversations.forEach((id, conversation) -> {
-			if (id.equals(conversation.id)) {
+			if (id.equals(conversation.id) && !sessionHistory.isDeleted(id)) {
 				var summary = new SessionHistory.Summary(id, conversation.updated,
 						SessionHistory.firstMessage(conversation.turns));
 				summaries.merge(id, summary, (saved, live) -> live.updatedAt().isAfter(saved.updatedAt()) ? live : saved);
@@ -714,14 +797,16 @@ public class ChatService {
 	}
 
 	public List<SessionHistory.Turn> sessionTurns(UUID id) throws IOException {
-		Conversation active = terminalConversation;
+		sessionHistory.requireAvailable(id);
+		Conversation active = activeConversation();
 		Conversation conversation = id.equals(active.id) ? active : conversations.get(id);
 		return conversation != null && id.equals(conversation.id) ? conversation.turns
 				: sessionHistory.load(id.toString()).turns();
 	}
 
 	private Conversation conversationById(UUID id) throws IOException {
-		Conversation active = terminalConversation;
+		sessionHistory.requireAvailable(id);
+		Conversation active = activeConversation();
 		if (id.equals(active.id)) {
 			conversations.putIfAbsent(id, active);
 			return active;
@@ -732,8 +817,10 @@ public class ChatService {
 	}
 
 	private Conversation remember(SessionHistory.Session saved) {
-		return conversations.computeIfAbsent(saved.id(), id -> new Conversation(id, saved.turns(),
-				saved.inheritedTurns(), Instant.ofEpochMilli(saved.updatedAtMillis())));
+		return conversations.computeIfAbsent(saved.id(), id -> {
+			sessionHistory.requireAvailable(id);
+			return new Conversation(id, saved.turns(), saved.inheritedTurns(), Instant.ofEpochMilli(saved.updatedAtMillis()));
+		});
 	}
 
 	public ChatRun.Snapshot runStatus(UUID id) {
@@ -832,6 +919,9 @@ public class ChatService {
 
 	public interface BrowserView {
 		void sessionSelected(UUID id, List<SessionHistory.Turn> turns);
+		default void sessionDeleted(UUID replacement) {
+			sessionSelected(replacement, List.of());
+		}
 		BrowserReply replyStarted(UUID id, String message);
 	}
 
@@ -864,8 +954,8 @@ public class ChatService {
 			this.updated = updated;
 		}
 
-		private synchronized QueuedRun enqueue(ChatRun run) {
-			var queued = new QueuedRun(run, tail, new CompletableFuture<>());
+		private QueuedRun enqueue(ChatRun run, boolean privateContext) {
+			var queued = new QueuedRun(run, tail, new CompletableFuture<>(), privateContext);
 			tail = tail.thenCompose(ignored -> queued.finished());
 			return queued;
 		}
@@ -881,6 +971,7 @@ public class ChatService {
 		}
 	}
 
-	private record QueuedRun(ChatRun run, CompletableFuture<Void> previous, CompletableFuture<Void> finished) {
+	private record QueuedRun(ChatRun run, CompletableFuture<Void> previous, CompletableFuture<Void> finished,
+			boolean privateContext) {
 	}
 }

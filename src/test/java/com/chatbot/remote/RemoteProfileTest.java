@@ -60,6 +60,10 @@ class RemoteProfileTest {
 					HttpResponse.BodyHandlers.ofString());
 			assertEquals(200, shell.statusCode());
 			assertTrue(shell.body().contains("Connect to ModelFlow"));
+			HttpResponse<Void> illustration = client.send(HttpRequest.newBuilder(URI.create(root + "/chat-welcome.webp")).build(),
+					HttpResponse.BodyHandlers.discarding());
+			assertEquals(200, illustration.statusCode());
+			assertEquals("image/webp", illustration.headers().firstValue("Content-Type").orElseThrow());
 			HttpRequest pair = HttpRequest.newBuilder(pairing)
 					.header("Authorization", "Bearer remote-profile-test-token-00000000")
 					.POST(HttpRequest.BodyPublishers.noBody()).build();

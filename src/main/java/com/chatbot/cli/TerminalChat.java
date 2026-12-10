@@ -289,10 +289,16 @@ public class TerminalChat implements CommandLineRunner {
 			respond(input.sessionId(), input.text(), "/team".equals(input.command()), control);
 			return true;
 		}
-		if ("/privacy".equals(input.command())) {
+		if (input.managesPrivacy()) {
 			try {
-				chatService.excludeLatestTurn(input.sessionId());
-				printSuccess("Latest exchange excluded from future session context.");
+				if ("/privacy".equals(input.command())) {
+					chatService.excludeLatestTurn(input.sessionId());
+					printSuccess("Latest exchange excluded from future session context.");
+				} else {
+					boolean enabled = "/private".equals(input.command());
+					chatService.setPrivateMode(input.sessionId(), enabled);
+				printSuccess(SlashCommand.privacyModeMessage(enabled));
+				}
 			} catch (IOException | IllegalArgumentException | IllegalStateException exception) {
 				printWarning(exception.getMessage());
 			}
@@ -317,12 +323,20 @@ public class TerminalChat implements CommandLineRunner {
 			return command == null || (("/team".equals(command) || "/privacy".equals(command)) && !text.isBlank());
 		}
 
+		boolean managesPrivacy() {
+			return "/private".equals(command) || "/public".equals(command) || "/privacy".equals(command);
+		}
+
 		ChatControl control() {
 			return new ChatControl(preferredModel, "/privacy".equals(command));
 		}
 
 		boolean selectsSession() {
-			return "/new".equals(command) || "/clear".equals(command) || "/resume".equals(command);
+			return "/new".equals(command) || "/clear".equals(command) || "/resume".equals(command) || deletesSession();
+		}
+
+		boolean deletesSession() {
+			return "/delete".equals(command);
 		}
 	}
 
@@ -343,7 +357,7 @@ public class TerminalChat implements CommandLineRunner {
 
 		synchronized void enqueue(Input input) {
 			boolean queued = busy();
-			if ((input.generatesReply() || "/privacy".equals(input.command())) && chatService != null
+			if ((input.generatesReply() || input.managesPrivacy()) && chatService != null
 					&& (active == null || !active.input().selectsSession())
 					&& pending.stream().noneMatch(Input::selectsSession)) {
 				input = new Input(input.command(), input.text(), input.preferredModel(), chatService.retainActiveSession());
@@ -395,6 +409,10 @@ public class TerminalChat implements CommandLineRunner {
 		}
 
 		synchronized void stop() {
+			if (active != null && active.input().deletesSession()) {
+				worker.interrupt();
+				return;
+			}
 			if (chatService != null && chatService.cancelActiveBrowserRun()) {
 				notice("Stopping the browser request.");
 				return;
@@ -442,6 +460,7 @@ public class TerminalChat implements CommandLineRunner {
 				pending.clear();
 				if (active != null) {
 					active.control().cancel();
+					if (active.input().deletesSession()) worker.interrupt();
 				}
 				notifyAll();
 			}
@@ -497,6 +516,10 @@ public class TerminalChat implements CommandLineRunner {
 
 		case "/resume":
 			resumeSession(argument);
+			return true;
+
+		case "/delete":
+			deleteSession(argument);
 			return true;
 
 		case "/team":
@@ -573,6 +596,23 @@ public class TerminalChat implements CommandLineRunner {
 		} catch (IOException exception) {
 			printError("Could not open that session. " + exception.getMessage());
 		}
+	}
+
+	private void deleteSession(String argument) {
+		try {
+			UUID id = argument.isBlank() ? chatService.activeSessionId() : chatService.resolveSessionId(argument);
+			if (console.readApproval("Permanently delete saved chat " + id + "?")) {
+				boolean active = chatService.deleteSession(id);
+				if (!active || browserTerminal == null) {
+					printSuccess(active ? "Chat deleted. Started a new conversation." : "Chat deleted.");
+				}
+			} else {
+				printInfo("Chat deletion cancelled.");
+			}
+		} catch (IOException | IllegalArgumentException | IllegalStateException exception) {
+			printError("Could not delete the chat. " + exception.getMessage());
+		}
+		console.println();
 	}
 
 	private void printTurns(List<SessionHistory.Turn> turns) {
@@ -780,6 +820,16 @@ public class TerminalChat implements CommandLineRunner {
 
 		@Override
 		public synchronized void sessionSelected(UUID id, List<SessionHistory.Turn> turns) {
+			showSession(id, turns, turns.isEmpty() ? "New chat selected from the browser."
+					: "Browser opened session " + id.toString().substring(0, 8) + ".");
+		}
+
+		@Override
+		public synchronized void sessionDeleted(UUID replacement) {
+			showSession(replacement, List.of(), "Chat deleted. Started a new conversation.");
+		}
+
+		private void showSession(UUID id, List<SessionHistory.Turn> turns, String message) {
 			if (!open || !chatService.activeSessionId().equals(id)) {
 				return;
 			}
@@ -790,8 +840,7 @@ public class TerminalChat implements CommandLineRunner {
 			}
 			console.resetTranscript();
 			printHeader(true);
-			notice(turns.isEmpty() ? "New chat selected from the browser."
-					: "Browser opened session " + id.toString().substring(0, 8) + ".");
+			notice(message);
 			printTurns(turns);
 		}
 

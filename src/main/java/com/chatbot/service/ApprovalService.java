@@ -13,9 +13,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Predicate;
 
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 
@@ -27,21 +25,13 @@ public class ApprovalService {
 
 	private final ConcurrentHashMap<UUID, Pending> requests = new ConcurrentHashMap<>();
 	private final Duration timeout;
-	private final ApplicationEventPublisher events;
 	private final AtomicLong revision = new AtomicLong();
 
-	public ApprovalService(Duration timeout) {
-		this(timeout, event -> {});
-	}
-
-	@Autowired
-	public ApprovalService(@Value("${chatbot.remote.approval-timeout:5m}") Duration timeout,
-			ApplicationEventPublisher events) {
+	public ApprovalService(@Value("${chatbot.remote.approval-timeout:5m}") Duration timeout) {
 		if (timeout.toMillis() <= 0) {
 			throw new IllegalArgumentException("Approval timeout must be positive");
 		}
 		this.timeout = timeout;
-		this.events = events;
 	}
 
 	public boolean request(ChatRun run, String action, ConsoleInput console) {
@@ -60,7 +50,6 @@ public class ApprovalService {
 			if (console != null) {
 				console.showSharedApproval(approval.id(), action, answer);
 			}
-			events.publishEvent(new ApprovalRequested(approval));
 			return pending.decision.get(timeout.toMillis(), TimeUnit.MILLISECONDS)
 					&& !Thread.currentThread().isInterrupted();
 		} catch (InterruptedException exception) {
@@ -86,11 +75,6 @@ public class ApprovalService {
 
 	public boolean waiting(UUID runId) {
 		return requests.values().stream().anyMatch(pending -> pending.approval.runId().equals(runId) && pending.isOpen());
-	}
-
-	public boolean isPending(UUID id) {
-		Pending pending = requests.get(id);
-		return pending != null && pending.isOpen();
 	}
 
 	public DecisionResult decide(UUID id, boolean approve) {
@@ -128,9 +112,6 @@ public class ApprovalService {
 	}
 
 	public record Approval(UUID id, UUID sessionId, UUID runId, String action, Instant expiresAt) {
-	}
-
-	public record ApprovalRequested(Approval approval) {
 	}
 
 	public enum DecisionResult {

@@ -12,6 +12,7 @@ import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -107,8 +108,10 @@ public class RemoteChatController {
 			}
 			case "/new", "/clear" -> CommandResult.session(chat.createWorkspaceSession());
 			case "/resume" -> resume(command.argument());
+			case "/delete" -> confirmDeletion(request.sessionId(), command.argument());
 			case "/history" -> new CommandResult(CommandAction.HISTORY, null, null, chat.listSessions());
 			case "/team" -> startTeam(request.sessionId(), command.argument(), request.localThinking());
+			case "/private", "/public" -> privacyMode(request.sessionId(), "/private".equals(command.name()));
 			case "/privacy" -> privacy(request.sessionId(), command.argument(), request.localThinking());
 			case "/diff" -> new CommandResult(CommandAction.DIFF);
 			case "/usage" -> {
@@ -124,6 +127,18 @@ public class RemoteChatController {
 			case "/exit", "/quit" -> new CommandResult(CommandAction.EXIT);
 			default -> throw new IllegalStateException("Missing action for " + command.name());
 		};
+	}
+
+	private CommandResult privacyMode(UUID sessionId, boolean enabled) throws IOException {
+		if (sessionId == null) {
+			return CommandResult.error("Open a chat before changing private mode.");
+		}
+		try {
+			chat.setPrivateMode(sessionId, enabled);
+			return new CommandResult(CommandAction.MESSAGE, SlashCommand.privacyModeMessage(enabled), null, null);
+		} catch (IllegalArgumentException exception) {
+			return CommandResult.error(exception.getMessage());
+		}
 	}
 
 	private CommandResult privacy(UUID sessionId, String argument, Boolean thinking) throws IOException {
@@ -150,6 +165,16 @@ public class RemoteChatController {
 			return CommandResult.session(chat.resumeWorkspaceSession(argument));
 		} catch (IllegalArgumentException failure) {
 			return CommandResult.error(failure.getMessage());
+		}
+	}
+
+	private CommandResult confirmDeletion(UUID current, String argument) throws IOException {
+		try {
+			UUID id = argument.isBlank() ? current : chat.resolveSessionId(argument);
+			return id == null ? CommandResult.error("Open a chat before using /delete.")
+					: new CommandResult(CommandAction.DELETE, null, id, null);
+		} catch (IllegalArgumentException exception) {
+			return CommandResult.error(exception.getMessage());
 		}
 	}
 
@@ -220,6 +245,18 @@ public class RemoteChatController {
 		}
 	}
 
+	@DeleteMapping("/sessions/{id}")
+	@ResponseStatus(HttpStatus.NO_CONTENT)
+	public void deleteSession(@PathVariable UUID id) throws IOException {
+		try {
+			chat.deleteSession(id);
+		} catch (IllegalArgumentException exception) {
+			throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Session not found", exception);
+		} catch (IllegalStateException exception) {
+			throw new ResponseStatusException(HttpStatus.CONFLICT, exception.getMessage(), exception);
+		}
+	}
+
 	@PostMapping("/sessions/{id}/messages")
 	@ResponseStatus(HttpStatus.ACCEPTED)
 	public RunReference message(@PathVariable UUID id, @RequestBody Message message) throws IOException {
@@ -229,26 +266,6 @@ public class RemoteChatController {
 		} catch (IllegalArgumentException exception) {
 			throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Session not found");
 		}
-	}
-
-	@GetMapping("/sessions/latest")
-	public LatestSession latestSession() throws IOException {
-		return chat.recentSessions().stream().findFirst()
-				.map(session -> new LatestSession(session.id(), shortTitle(session.firstMessage())))
-				.orElseGet(() -> new LatestSession(null, ""));
-	}
-
-	private String shortTitle(String message) {
-		String title = message.strip().lines().findFirst().orElse("New chat");
-		return title.codePointCount(0, title.length()) <= 72 ? title
-				: title.substring(0, title.offsetByCodePoints(0, 71)) + "…";
-	}
-
-	@PostMapping("/sessions/with-message")
-	@ResponseStatus(HttpStatus.ACCEPTED)
-	public RunReference createWithMessage(@RequestBody Message message) throws IOException {
-		String text = validatedMessage(message.message());
-		return new RunReference(chat.submitMessage(chat.createSession(), text));
 	}
 
 	private String validatedMessage(String text) {
@@ -312,9 +329,6 @@ public class RemoteChatController {
 	private record WorkspaceRevision(long chat, long approvals) {
 	}
 
-	public record LatestSession(UUID id, String title) {
-	}
-
 	public record Message(String message, Boolean localThinking) {
 	}
 
@@ -325,7 +339,7 @@ public class RemoteChatController {
 	}
 
 	public enum CommandAction {
-		MESSAGE, ERROR, SESSION, HISTORY, RUN, DIFF, USAGE, USAGE_ALL, HELP, LISTEN, SPEAK, EXIT
+		MESSAGE, ERROR, SESSION, DELETE, HISTORY, RUN, DIFF, USAGE, USAGE_ALL, HELP, LISTEN, SPEAK, EXIT
 	}
 
 	public record CommandResult(CommandAction action, String message, UUID sessionId, List<SessionHistory.Summary> sessions) {

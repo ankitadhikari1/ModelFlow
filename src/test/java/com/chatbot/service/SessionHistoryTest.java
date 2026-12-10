@@ -141,6 +141,36 @@ class SessionHistoryTest {
 	}
 
 	@Test
+	void terminalDeletionConfirmsTheTargetAndKeepsStaleWindowsFromRestoringIt() throws IOException {
+		SessionHistory archive = new SessionHistory(directory.toString());
+		UUID active = UUID.randomUUID();
+		UUID older = UUID.randomUUID();
+		SessionHistory.Turn turn = new SessionHistory.Turn("Saved topic", "Saved reply", ModelType.LOCAL);
+		archive.save(active, List.of(turn), 0, 0);
+		archive.save(older, List.of(turn), 0, 0);
+		List<List<String>> prompts = new ArrayList<>();
+		ChatService chat = chatService(archive, prompts);
+		chat.resumeSession(active.toString());
+		SessionHistory otherArchive = new SessionHistory(directory.toString());
+		ChatService stale = chatService(otherArchive, new ArrayList<>());
+		stale.resumeSession(active.toString());
+
+		String olderPrefix = older.toString().substring(0, 8);
+		String output = runTerminal(chat, "/delete " + olderPrefix + "\nn\n/delete " + olderPrefix
+				+ "\ny\n/delete\ny\nFresh question\n/exit\n");
+
+		assertTrue(output.contains("Chat deletion cancelled."), output);
+		assertTrue(output.contains("Chat deleted. Started a new conversation."), output);
+		assertEquals(List.of(List.of("Fresh question")), prompts);
+		assertEquals(List.of(chat.activeSessionId()), archive.list().stream().map(SessionHistory.Summary::id).toList());
+		assertFalse(Files.exists(directory.resolve(active + ".json")));
+		assertFalse(Files.exists(directory.resolve(older + ".json")));
+		assertThrows(IllegalArgumentException.class, () -> stale.sessionTurns(active));
+		assertThrows(IllegalArgumentException.class, () -> otherArchive.save(active, List.of(turn), 0, 1));
+		assertEquals(List.of(chat.activeSessionId()), stale.recentSessions().stream().map(SessionHistory.Summary::id).toList());
+	}
+
+	@Test
 	void malformedKnownCommandsStayInTheTerminal() {
 		List<List<String>> prompts = new ArrayList<>();
 		ChatService chat = chatService(new SessionHistory(directory.toString()), prompts);
@@ -216,6 +246,39 @@ class SessionHistoryTest {
 				List.of("Shared topic", "Saved answer", "Follow-up"), List.of("Shared topic", "Saved answer", "Check")), prompts);
 		assertEquals(List.of(false, true, true, false),
 				archive.load(chat.activeSessionId().toString()).turns().stream().map(SessionHistory.Turn::privateContext).toList());
+	}
+
+	@Test
+	void terminalPrivateModeKeepsSharedContextAcrossModelSwitchesAndRestarts() throws IOException {
+		SessionHistory archive = new SessionHistory(directory.toString());
+		List<List<String>> prompts = new ArrayList<>();
+		ChatClient client = client(prompt -> {
+			prompts.add(prompt.getInstructions().stream().skip(1).map(Message::getText).toList());
+			return Flux.just(new ChatResponse(List.of(new Generation(new AssistantMessage("Saved answer")))));
+		});
+		ChatService chat = chatService(archive, client, client, client);
+		String first = runTerminal(chat, "/local\nLocal topic\n/fast\nFast follow-up\n/private\n/cloud\nPrivate topic\n/exit\n");
+		UUID id = chat.activeSessionId();
+		ChatService reopened = chatService(new SessionHistory(directory.toString()), client, client, client);
+		String second = runTerminal(reopened, "/resume " + id + "\n/local\nPrivate after resume\n/public\n"
+				+ "Shared again\n/cloud\nStrong follow-up\n/new\nFresh topic\n/exit\n");
+
+		assertTrue(first.contains("Private mode is on"), first);
+		assertTrue(second.contains("Private mode is off"), second);
+		List<String> shared = List.of("Local topic", "Saved answer", "Fast follow-up", "Saved answer");
+		assertEquals(List.of(List.of("Local topic"), List.of("Local topic", "Saved answer", "Fast follow-up")),
+				prompts.subList(0, 2));
+		for (List<String> prompt : prompts.subList(2, 6)) {
+			assertEquals(shared, prompt.subList(0, shared.size()));
+		}
+		assertEquals(List.of(List.of("Private topic"), List.of("Private after resume"), List.of("Shared again"),
+				List.of("Shared again", "Saved answer", "Strong follow-up")),
+				prompts.subList(2, 6).stream().map(prompt -> prompt.subList(shared.size(), prompt.size())).toList());
+		assertEquals(List.of("Fresh topic"), prompts.get(6));
+		List<SessionHistory.Turn> saved = archive.load(id.toString()).turns();
+		assertEquals(List.of(false, false, true, true, false, false), saved.stream().map(SessionHistory.Turn::privateContext).toList());
+		assertEquals(List.of(ModelType.LOCAL, ModelType.CLOUD_FAST, ModelType.CLOUD_STRONG, ModelType.LOCAL,
+				ModelType.LOCAL, ModelType.CLOUD_STRONG), saved.stream().map(SessionHistory.Turn::model).toList());
 	}
 
 	@Test
@@ -331,10 +394,14 @@ class SessionHistoryTest {
 	}
 
 	private ChatService chatService(SessionHistory archive, ChatClient local, ChatClient cloud) {
+		return chatService(archive, local, cloud, null);
+	}
+
+	private ChatService chatService(SessionHistory archive, ChatClient local, ChatClient cloud, ChatClient strong) {
 		MemoryService memory = new MemoryService(directory.resolve("memory.md").toString(), false);
 		ModelRouter router = new ModelRouter(null, 0.41, 0.56, new RouterProperties());
 		PathGuard guard = new PathGuard(directory.toString());
-		return new ChatService(local, cloud, null, router, memory, archive, new ToolCatalog(new DateTimeTools(),
+		return new ChatService(local, cloud, strong, router, memory, archive, new ToolCatalog(new DateTimeTools(),
 				new FileTools(guard, null, ""), new SystemTools(guard, null), new WebSearchTools(""), List.of()));
 	}
 

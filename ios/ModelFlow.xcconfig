@@ -1,4 +1,0 @@
-// Set both values for your Apple Developer team before building on an iPhone.
-MODELFLOW_BUNDLE_ID = com.example.modelflow
-DEVELOPMENT_TEAM =
-MODELFLOW_APP_ID_PREFIX = $(DEVELOPMENT_TEAM)

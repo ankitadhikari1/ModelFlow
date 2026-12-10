@@ -42,35 +42,115 @@ public class SessionHistory {
 
 	synchronized List<Turn> save(UUID id, List<Turn> turns, int inheritedTurns, int expectedSavedTurns)
 			throws IOException {
-		Files.createDirectories(directory);
-		Path target = directory.resolve(id + ".json");
-		try (FileChannel channel = FileChannel.open(directory.resolve(id + ".lock"),
-				StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-				FileLock lock = channel.lock()) {
-			if (Files.exists(target)) {
-				List<Turn> saved = read(target).turns();
-				// Only turns already present when this window last loaded or saved can be shared.
-				SharedHistory shared = mergePrivacy(saved, turns, expectedSavedTurns);
-				if (saved.size() != expectedSavedTurns || shared.count() != saved.size()) {
-					throw new ConflictException(shared.count(), shared.turns());
-				}
-				turns = shared.turns();
-			}
+		return save(id, turns, inheritedTurns, expectedSavedTurns, false);
+	}
 
+	synchronized List<Turn> save(UUID id, List<Turn> turns, int inheritedTurns, int expectedSavedTurns,
+			boolean initialPrivateMode) throws IOException {
+		return update(id, saved -> {
+			if (saved == null) {
+				return new Session(id, Instant.now().toEpochMilli(), turns, inheritedTurns, initialPrivateMode);
+			}
+			// Only turns already present when this window last loaded or saved can be shared.
+			SharedHistory shared = mergePrivacy(saved.turns(), turns, expectedSavedTurns);
+			if (saved.turns().size() != expectedSavedTurns || shared.count() != saved.turns().size()) {
+				throw new ConflictException(shared.count(), shared.turns(), saved.privateMode());
+			}
+			return new Session(id, Instant.now().toEpochMilli(), shared.turns(), inheritedTurns, saved.privateMode());
+		}).turns();
+	}
+
+	boolean privateMode(UUID id) throws IOException {
+		requireAvailable(id);
+		Session saved = readIfPresent(id);
+		return saved != null && saved.privateMode();
+	}
+
+	synchronized void setPrivateMode(UUID id, boolean enabled) throws IOException {
+		update(id, saved -> new Session(id, Instant.now().toEpochMilli(), saved == null ? List.of() : saved.turns(),
+				saved == null ? 0 : saved.inheritedTurns(), enabled));
+	}
+
+	private Session readIfPresent(UUID id) throws IOException {
+		try {
+			return read(directory.resolve(id + ".json"));
+		} catch (NoSuchFileException exception) {
+			return null;
+		}
+	}
+
+	private Session update(UUID id, SessionUpdate update) throws IOException {
+		return withSessionLock(id, () -> {
+			requireAvailable(id);
+			Session session = update.apply(readIfPresent(id));
 			Path temporary = Files.createTempFile(directory, id.toString(), ".tmp");
 			try {
-				json.writeValue(temporary.toFile(), new Session(id, Instant.now().toEpochMilli(), turns, inheritedTurns));
-				Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+				json.writeValue(temporary.toFile(), session);
+				Files.move(temporary, directory.resolve(id + ".json"), StandardCopyOption.ATOMIC_MOVE,
+						StandardCopyOption.REPLACE_EXISTING);
 			} finally {
 				Files.deleteIfExists(temporary);
 			}
-			return turns;
+			return session;
+		});
+	}
+
+	synchronized void delete(UUID id) throws IOException {
+		withSessionLock(id, () -> {
+			requireAvailable(id);
+			// Keep an empty marker so another process with this session in memory cannot save it again.
+			Path marker = Files.createFile(deletedMarker(id));
+			try {
+				Files.deleteIfExists(directory.resolve(id + ".json"));
+			} catch (IOException exception) {
+				try {
+					Files.deleteIfExists(marker);
+				} catch (IOException rollback) {
+					exception.addSuppressed(rollback);
+				}
+				throw exception;
+			}
+			return null;
+		});
+	}
+
+	boolean isDeleted(UUID id) {
+		return Files.exists(deletedMarker(id));
+	}
+
+	void requireAvailable(UUID id) {
+		if (isDeleted(id)) {
+			throw new IllegalArgumentException("This session was deleted.");
+		}
+	}
+
+	private Path deletedMarker(UUID id) {
+		return directory.resolve(id + ".deleted");
+	}
+
+	private <T> T withSessionLock(UUID id, SessionOperation<T> operation) throws IOException {
+		Files.createDirectories(directory);
+		try (FileChannel channel = FileChannel.open(directory.resolve(id + ".lock"),
+				StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+				FileLock lock = channel.lock()) {
+			return operation.run();
 		} catch (OverlappingFileLockException exception) {
 			throw new IOException("This session is being saved in another window.", exception);
 		}
 	}
 
+	@FunctionalInterface
+	private interface SessionOperation<T> {
+		T run() throws IOException;
+	}
+
+	@FunctionalInterface
+	private interface SessionUpdate {
+		Session apply(Session saved) throws IOException;
+	}
+
 	List<Turn> syncPrivacy(UUID id, List<Turn> turns, int expectedSavedTurns) throws IOException {
+		requireAvailable(id);
 		if (expectedSavedTurns == 0) {
 			return turns;
 		}
@@ -174,6 +254,7 @@ public class SessionHistory {
 	private List<Path> sessionFiles() throws IOException {
 		try (var files = Files.newDirectoryStream(directory, path ->
 				SESSION_FILENAME.matcher(path.getFileName().toString()).matches()
+						&& !Files.exists(path.resolveSibling(path.getFileName().toString().replace(".json", ".deleted")))
 						&& Files.isRegularFile(path))) {
 			List<Path> paths = new ArrayList<>();
 			files.forEach(paths::add);
@@ -196,11 +277,13 @@ public class SessionHistory {
 	static final class ConflictException extends IOException {
 		private final int sharedTurns;
 		private final List<Turn> turns;
+		private final boolean privateMode;
 
-		ConflictException(int sharedTurns, List<Turn> turns) {
+		ConflictException(int sharedTurns, List<Turn> turns, boolean privateMode) {
 			super("This session was updated in another window.");
 			this.sharedTurns = sharedTurns;
 			this.turns = turns;
+			this.privateMode = privateMode;
 		}
 
 		int sharedTurns() {
@@ -210,9 +293,13 @@ public class SessionHistory {
 		List<Turn> turns() {
 			return turns;
 		}
+
+		boolean privateMode() {
+			return privateMode;
+		}
 	}
 
-	record Session(UUID id, long updatedAtMillis, List<Turn> turns, int inheritedTurns) {
+	record Session(UUID id, long updatedAtMillis, List<Turn> turns, int inheritedTurns, boolean privateMode) {
 		Session {
 			Objects.requireNonNull(id);
 			turns = List.copyOf(turns);

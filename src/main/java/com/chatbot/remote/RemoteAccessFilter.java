@@ -26,7 +26,7 @@ public class RemoteAccessFilter extends OncePerRequestFilter {
 	static final String BEARER_VERIFIED = RemoteAccessFilter.class.getName() + ".bearerVerified";
 	private static final String BEARER = "Bearer ";
 	private static final Set<String> PUBLIC_ASSETS = Set.of("/", "/index.html", "/companion.css",
-			"/companion.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png");
+			"/companion.js", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/chat-welcome.webp");
 	private final byte[] token;
 	private final CompanionSessions sessions;
 

@@ -10,6 +10,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -125,6 +126,40 @@ class RemoteChatControllerTest {
 	}
 
 	@Test
+	void deletingFromTheBrowserKeepsOtherChatsAndClearsTheActiveTranscriptAndRuns() throws Exception {
+		Harness harness = harness(Duration.ofSeconds(10));
+		String session = harness.chat.activeSessionId().toString();
+		String run = send(harness.http, session, "Delete this topic");
+		completed(harness.http, run);
+		String kept = newSession(harness.http);
+		command(harness, session, "/delete").andExpect(jsonPath("$.action").value("DELETE"))
+				.andExpect(jsonPath("$.sessionId").value(session));
+		harness.http.perform(delete("/api/sessions/{id}", session)).andExpect(status().isUnauthorized());
+		harness.http.perform(auth(get("/api/sessions/{id}", session))).andExpect(status().isOk());
+		harness.http.perform(auth(delete("/api/sessions/{id}", session))).andExpect(status().isNoContent());
+		harness.http.perform(auth(get("/api/workspace"))).andExpect(jsonPath("$.turns").isEmpty());
+		assertFalse(session.equals(harness.chat.activeSessionId().toString()));
+		harness.http.perform(auth(get("/api/sessions"))).andExpect(jsonPath("$.length()").value(1))
+				.andExpect(jsonPath("$[0].id").value(kept));
+		harness.http.perform(auth(get("/api/sessions/{id}", session))).andExpect(status().isNotFound());
+		harness.http.perform(auth(get("/api/runs/{id}", run))).andExpect(status().isNotFound());
+	}
+
+	@Test
+	void deletingAChatWithARunningRequestReturnsConflict() throws Exception {
+		Harness harness = harness(Duration.ofSeconds(10));
+		String session = harness.chat.activeSessionId().toString();
+		String run = send(harness.http, session, "Slow stream");
+		awaitRunText(harness.http, "reply", "Partial reply");
+		try {
+			harness.http.perform(auth(delete("/api/sessions/{id}", session))).andExpect(status().isConflict());
+			harness.http.perform(auth(get("/api/sessions/{id}", session))).andExpect(status().isOk());
+		} finally {
+			harness.http.perform(auth(post("/api/runs/{id}/cancel", run))).andExpect(status().isNoContent());
+		}
+	}
+
+	@Test
 	void browserPrivacySavesExclusionsForCompletedAndOneOffExchanges() throws Exception {
 		Harness harness = harness(Duration.ofSeconds(10));
 		String session = harness.chat.activeSessionId().toString();
@@ -139,6 +174,26 @@ class RemoteChatControllerTest {
 				.andExpect(jsonPath("$.turns[0].privateContext").value(true))
 				.andExpect(jsonPath("$.turns[1].user").value("One-off topic"))
 				.andExpect(jsonPath("$.turns[1].privateContext").value(true));
+	}
+
+	@Test
+	void browserPrivateModeAppliesWhenMessagesEnterTheQueue() throws Exception {
+		Harness harness = harness(Duration.ofSeconds(10));
+		String session = harness.chat.activeSessionId().toString();
+		String running = send(harness.http, session, "Slow stream");
+		awaitRunText(harness.http, "reply", "Partial reply");
+		command(harness, session, "/private").andExpect(jsonPath("$.action").value("MESSAGE"));
+		String privateRun = send(harness.http, session, "Queued private topic");
+		command(harness, session, "/public").andExpect(jsonPath("$.action").value("MESSAGE"));
+		String sharedRun = send(harness.http, session, "Queued shared topic");
+		harness.http.perform(auth(post("/api/runs/{id}/cancel", running))).andExpect(status().isNoContent());
+		completed(harness.http, privateRun);
+		completed(harness.http, sharedRun);
+		harness.http.perform(auth(get("/api/sessions/{id}", session)))
+				.andExpect(jsonPath("$.turns[0].user").value("Queued private topic"))
+				.andExpect(jsonPath("$.turns[0].privateContext").value(true))
+				.andExpect(jsonPath("$.turns[1].user").value("Queued shared topic"))
+				.andExpect(jsonPath("$.turns[1].privateContext").value(false));
 	}
 
 	@Test
@@ -244,23 +299,6 @@ class RemoteChatControllerTest {
 				.andExpect(jsonPath("$.unreadableSessions").value(1))
 				.andExpect(jsonPath("$.totals.streams").value(1))
 				.andExpect(jsonPath("$.totals.streamsWithoutCounts").value(1));
-	}
-
-	@Test
-	void shortcutCanStartWithAMessageAndGetTheSameChatForADictatedFollowUp() throws Exception {
-		Harness harness = harness(Duration.ofSeconds(10));
-		harness.http.perform(auth(get("/api/sessions/latest")))
-				.andExpect(status().isOk()).andExpect(jsonPath("$.title").value(""));
-		JsonNode started = body(harness.http.perform(auth(post("/api/sessions/with-message"))
-				.contentType(MediaType.APPLICATION_JSON).content("{\"message\":\"Started from Watch\"}"))
-				.andExpect(status().isAccepted()).andExpect(jsonPath("$.receipt").isNotEmpty()).andReturn());
-		completed(harness.http, started.path("id").asText());
-		JsonNode latest = body(harness.http.perform(auth(get("/api/sessions/latest")))
-				.andExpect(jsonPath("$.title").value("Started from Watch")).andReturn());
-		String session = latest.path("id").asText();
-		completed(harness.http, send(harness.http, session, "Watch follow-up"));
-		harness.http.perform(auth(get("/api/sessions/{id}", session)))
-				.andExpect(jsonPath("$.turns[1].user").value("Watch follow-up"));
 	}
 
 	@Test

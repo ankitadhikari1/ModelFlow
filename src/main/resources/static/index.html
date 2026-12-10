@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#f8f8f4">
+  <meta name="theme-color" content="#faf9f6">
   <title>ModelFlow</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon-192.png" type="image/png">
@@ -14,9 +14,10 @@
 <body>
   <header class="topbar">
     <div class="brand-group">
+      <div class="brand"><img src="/icon-192.png" alt="" width="32" height="32"><span>ModelFlow</span></div>
       <button id="menu-toggle" class="quiet icon-button" type="button" aria-label="Workspace menu"
               aria-controls="workspace-menu" aria-expanded="false" hidden>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9 5v14"/></svg>
       </button>
       <nav id="workspace-menu" class="workspace-menu" aria-label="Workspace menu" hidden>
         <button id="recents-toggle" class="quiet menu-item" type="button" aria-controls="recents">Chats</button>
@@ -25,16 +26,31 @@
         </button>
         <button id="sign-out" class="quiet menu-item menu-sign-out" type="button">Sign out</button>
       </nav>
-      <div class="brand"><img src="/icon-192.png" alt="" width="34" height="34">ModelFlow</div>
     </div>
-    <nav id="actions" class="actions" aria-label="Workspace" hidden>
-      <button id="usage-toggle" class="quiet" type="button" aria-haspopup="dialog">Usage</button>
-      <button id="approvals-toggle" class="quiet icon-button approvals-toggle" type="button"
-              aria-label="Approvals" aria-haspopup="dialog">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/></svg>
-        <span id="approval-count" class="count" aria-hidden="true" hidden></span>
-      </button>
-    </nav>
+    <div id="chat-header" class="chat-header" hidden>
+      <div class="conversation-head">
+        <h1 id="chat-title" tabindex="-1">New chat</h1>
+        <div id="routing-status" class="routing-status" hidden>
+          <span id="routed-model" class="routed-model"></span>
+        </div>
+      </div>
+      <nav id="actions" class="actions" aria-label="Workspace">
+        <button id="usage-toggle" class="quiet toolbar-button" type="button" aria-label="Token usage"
+                aria-haspopup="dialog" title="Token usage">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19h14M7 15v-4m5 4V6m5 9V9"/></svg>
+          <span>Usage</span>
+        </button>
+        <button id="approvals-toggle" class="quiet toolbar-button approvals-toggle" type="button"
+                aria-label="Approvals" aria-haspopup="dialog" title="Approvals">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0"/></svg>
+          <span>Approvals</span><span id="approval-count" class="count" aria-hidden="true" hidden></span>
+        </button>
+        <button id="top-new-chat" class="primary toolbar-button top-new-chat" type="button"
+                aria-label="New chat" title="New chat">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </nav>
+    </div>
   </header>
 
   <main id="connect" class="connect" hidden>
@@ -52,26 +68,42 @@
   <div id="workspace" class="workspace" hidden>
     <aside id="recents" class="recents" aria-labelledby="recents-title">
       <button id="back-to-chat" class="quiet back-to-chat" type="button">← Back to chat</button>
-      <button id="new-chat" class="primary new-chat" type="button"><span aria-hidden="true">＋</span> New chat</button>
-      <h2 id="recents-title">Recent chats</h2>
-      <p id="no-recents" class="side-empty" hidden>Saved conversations appear here.</p>
-      <ul id="session-list" class="session-list"></ul>
+      <button id="new-chat" class="primary new-chat" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New chat
+      </button>
+      <div class="chat-history">
+        <h2 id="recents-title">Recent chats</h2>
+        <p id="no-recents" class="side-empty" hidden>Saved conversations appear here.</p>
+        <ul id="session-list" class="session-list"></ul>
+      </div>
+      <div class="sidebar-footer">
+        <button id="show-commands" class="quiet sidebar-command" type="button" aria-haspopup="dialog">
+          <kbd aria-hidden="true">/</kbd> Commands
+        </button>
+      </div>
     </aside>
 
     <main id="conversation" class="conversation">
-      <header class="conversation-head">
-        <h1 id="chat-title" tabindex="-1">New chat</h1>
-        <span id="run-status" class="sr-only" role="status"></span>
-        <div id="routing-status" class="routing-status" hidden>
-          <span id="routed-model" class="routed-model"></span>
-        </div>
-      </header>
+      <span id="run-status" class="sr-only" role="status"></span>
       <p id="workspace-status" class="workspace-status" role="status" hidden></p>
       <div id="transcript" class="transcript" role="region" aria-label="Conversation transcript" tabindex="0">
         <div id="empty-chat" class="empty-chat">
-          <img src="/icon-192.png" alt="" width="58" height="58">
-          <h2>Start a conversation</h2>
-          <p>Send a message or open a recent chat.</p>
+          <img class="welcome-art" src="/chat-welcome.webp" alt="" width="192" height="109">
+          <h2>What’s on your mind?</h2>
+          <div id="prompt-starters" class="prompt-starters" role="group" aria-label="Prompt starters">
+            <button class="quiet starter" type="button" data-prompt="Help me brainstorm ideas for ">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v4m0 12v4M2 12h4m12 0h4M5 5l3 3m8 8 3 3m0-14-3 3m-8 8-3 3"/></svg>
+              Brainstorm ideas
+            </button>
+            <button class="quiet starter" type="button" data-prompt="Help me improve this draft: ">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14 5 5 5M5 19l1-5L17 3l4 4-11 11-5 1Z"/></svg>
+              Improve a draft
+            </button>
+            <button class="quiet starter" type="button" data-prompt="Help me compare these options: ">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-7 0h14M4 8h16m-14 0-3 6h6L6 8Zm12 0-3 6h6l-3-6Z"/></svg>
+              Compare options
+            </button>
+          </div>
         </div>
         <div id="messages" class="messages"></div>
         <div id="live-messages" class="messages"></div>
@@ -83,7 +115,7 @@
         </div>
         <div class="composer-card">
           <label class="sr-only" for="message">Message</label>
-          <textarea id="message" placeholder="Message or type /" rows="1" maxlength="64000" required
+          <textarea id="message" placeholder="Message ModelFlow…" rows="1" maxlength="64000" required
                     aria-autocomplete="list" aria-controls="command-options"></textarea>
           <div class="composer-toolbar">
             <div class="composer-options">
@@ -125,12 +157,14 @@
                 <span class="microphone-icon" aria-hidden="true"></span>
               </button>
               <button id="send-message" class="primary send" type="submit" aria-label="Send message">
-                <span class="send-label">Send</span><span class="send-arrow" aria-hidden="true">↑</span>
+                <span class="send-label">Send</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg>
               </button>
               <button id="stop-recording" class="primary send" type="button" hidden>Stop recording</button>
             </div>
           </div>
         </div>
+        <p class="composer-hint"><kbd>/</kbd> for commands <span aria-hidden="true">·</span> <kbd>⌘</kbd> or <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to send</p>
       </form>
     </main>
   </div>
@@ -146,6 +180,22 @@
     <p id="approval-popup-feedback" class="approval-feedback" role="status" hidden></p>
   </section>
   <p id="approval-announcement" class="sr-only" role="status"></p>
+
+  <template id="delete-chat-icon">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5"/></svg>
+  </template>
+  <dialog id="delete-chat-dialog" class="delete-chat-dialog" aria-labelledby="delete-chat-title"
+          aria-describedby="delete-chat-description">
+    <form id="delete-chat-form">
+      <h2 id="delete-chat-title">Delete chat?</h2>
+      <p id="delete-chat-description"></p>
+      <p id="delete-chat-error" class="form-error" role="alert" hidden></p>
+      <div class="delete-chat-actions">
+        <button id="cancel-delete-chat" class="quiet" type="button" autofocus>Cancel</button>
+        <button id="confirm-delete-chat" class="primary reject" type="submit">Delete chat</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="command-dialog" class="command-dialog" aria-labelledby="command-title">
     <header class="dialog-head">

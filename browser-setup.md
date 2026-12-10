@@ -1,4 +1,4 @@
-# ModelFlow mobile setup
+# ModelFlow browser setup
 
 Your Mac hosts ModelFlow and opens the terminal chat. The terminal and website share one active conversation. You can start a chat, reopen a saved conversation, send messages, and respond to approval requests from either device.
 
@@ -10,7 +10,7 @@ Use the existing `MODELFLOW_REMOTE_TOKEN` in the repository’s `.env`. If you n
 openssl rand -hex 32
 ```
 
-Save it as `MODELFLOW_REMOTE_TOKEN` in `.env`. If you previously enabled native push alerts, set `MODELFLOW_APNS_ENABLED=false` for this browser setup.
+Save it as `MODELFLOW_REMOTE_TOKEN` in `.env`.
 
 ## 2. Start the terminal chat and website together
 
@@ -21,9 +21,9 @@ cd ~/Desktop/DecisionDrivenChatbot
 SPRING_PROFILES_ACTIVE=remote ./ModelFlow.command
 ```
 
-Check that the ModelFlow chat prompt appears in Terminal. On the same Mac, open `http://127.0.0.1:8765` and check that the **Connect to ModelFlow** page loads. [ModelFlow remote API settings](README.md#remote-api)
+Check that the ModelFlow chat prompt appears in Terminal. On the same Mac, open `http://127.0.0.1:8765`, enter your access token, and select **Connect**. [ModelFlow remote API settings](README.md#remote-api)
 
-## 3. Open the website from your phone
+## 3. Open the website from your phone (optional)
 
 1. Install and connect Tailscale on the Mac and on the device you’ll use to open the website. Join the same Tailscale network on both devices.
 2. In a second Terminal tab on the Mac, start a private HTTPS proxy to ModelFlow.
@@ -37,7 +37,7 @@ Check that the ModelFlow chat prompt appears in Terminal. On the same Mac, open 
 
 ## 4. Use the shared chat from either device
 
-- Tap **Chats → New chat** or choose from **Recent chats** on your phone. The terminal switches to the same chat. From the terminal, run `/new` to start a fresh chat or use `/history` to find a saved chat ID, then run `/resume <id>` to open it on both devices.
+- Tap **+** to start a new chat or choose from **Recent chats** in the browser. The terminal switches to the same chat. From the terminal, run `/new` to start a fresh chat or use `/history` to find a saved chat ID, then run `/resume <id>` to open it on both devices.
 - Send a message from either device. Both show the message and reply as it arrives. A request that needs permission shows **Waiting for approval** in the browser and displays its approval ID in the terminal.
 - Tap **Approvals**, read the action, and choose **Approve once** or **Reject**. You can also type `approve <id>` or `deny <id>` in the terminal. The first valid decision wins. Pending requests expire after five minutes by default.
 - Tap **Stop** in the browser or press **Ctrl+C** in the terminal to stop the current request. A reply stays with the chat where it started if you change chats while it is running.

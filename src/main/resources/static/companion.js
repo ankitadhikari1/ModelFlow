@@ -2,7 +2,7 @@
 
 const byId = (id) => document.getElementById(id);
 const view = {
-  actions: byId("actions"),
+  chatHeader: byId("chat-header"),
   connect: byId("connect"),
   pair: byId("pair"),
   token: byId("token"),
@@ -16,9 +16,19 @@ const view = {
   sessionList: byId("session-list"),
   noRecents: byId("no-recents"),
   newChat: byId("new-chat"),
+  topNewChat: byId("top-new-chat"),
+  deleteChatIcon: byId("delete-chat-icon"),
+  deleteChatDialog: byId("delete-chat-dialog"),
+  deleteChatForm: byId("delete-chat-form"),
+  deleteChatDescription: byId("delete-chat-description"),
+  deleteChatError: byId("delete-chat-error"),
+  cancelDeleteChat: byId("cancel-delete-chat"),
+  confirmDeleteChat: byId("confirm-delete-chat"),
+  showCommands: byId("show-commands"),
   title: byId("chat-title"),
   transcript: byId("transcript"),
   empty: byId("empty-chat"),
+  promptStarters: byId("prompt-starters"),
   messages: byId("messages"),
   liveMessages: byId("live-messages"),
   routingStatus: byId("routing-status"),
@@ -110,6 +120,7 @@ let approvalKey = "";
 let sidebarKey = "";
 let sending = false;
 let changingSession = false;
+let chatToDelete = null;
 let pendingModel;
 let stoppingRun = null;
 let popupApproval = null;
@@ -187,7 +198,7 @@ function setConnected(value) {
   connected = value;
   generation++;
   view.connect.hidden = value;
-  view.actions.hidden = !value;
+  view.chatHeader.hidden = !value;
   view.menuToggle.hidden = !value;
   view.workspace.hidden = !value;
   view.token.value = "";
@@ -207,6 +218,7 @@ function setConnected(value) {
     if (view.approvalDialog.open) view.approvalDialog.close();
     if (view.usageDialog.open) view.usageDialog.close();
     if (view.commandDialog.open) view.commandDialog.close();
+    if (view.deleteChatDialog.open) view.deleteChatDialog.close();
     discardVoiceCapture();
     stopSpeaking();
     speakReplies = false;
@@ -287,14 +299,22 @@ function renderSidebar() {
   const list = document.createDocumentFragment();
   for (const session of sessions) {
     const row = make("li");
-    const button = make("button");
+    const button = make("button", "session-open");
+    const title = titleFor(session.id);
     button.type = "button";
     if (session.id === selected) button.setAttribute("aria-current", "true");
     const date = new Date(session.updatedAt);
-    button.append(make("span", "session-name", titleFor(session.id)));
+    button.append(make("span", "session-name", title));
     if (Number.isFinite(date.getTime())) button.append(make("span", "session-date", dateFormat.format(date)));
     button.addEventListener("click", () => chooseChat(session.id));
-    row.append(button);
+    const deleteButton = make("button", "quiet icon-button session-delete");
+    deleteButton.type = "button";
+    deleteButton.title = "Delete chat";
+    deleteButton.setAttribute("aria-label", `Delete chat ${title}`);
+    deleteButton.setAttribute("aria-haspopup", "dialog");
+    deleteButton.append(view.deleteChatIcon.content.cloneNode(true));
+    deleteButton.addEventListener("click", () => confirmChatDeletion(session.id));
+    row.append(button, deleteButton);
     list.append(row);
   }
   view.sessionList.replaceChildren(list);
@@ -353,6 +373,9 @@ function updateComposer() {
   view.stopRecording.hidden = !recording;
   view.send.hidden = recording;
   view.send.disabled = busy;
+  view.newChat.disabled = changingSession;
+  view.topNewChat.disabled = changingSession;
+  for (const button of view.promptStarters.querySelectorAll("button")) button.disabled = busy;
   renderStop();
 }
 
@@ -363,7 +386,7 @@ function renderStop() {
   const label = stopping ? "Stopping…" : "Stop";
   if (view.stopLabel.textContent !== label) view.stopLabel.textContent = label;
   view.stop.setAttribute("aria-label", stopping ? "Stopping generation" : "Stop generation");
-  const placeholder = currentRun === null ? "Message or type /" : "Message";
+  const placeholder = currentRun === null ? "Message ModelFlow…" : "Queue a follow-up…";
   if (view.message.placeholder !== placeholder) view.message.placeholder = placeholder;
 }
 
@@ -505,6 +528,7 @@ function highlightCommand(index) {
 function chooseCommand(command, run) {
   if (view.send.disabled) return;
   if (view.commandDialog.open) view.commandDialog.close();
+  toggleChats(false);
   view.message.value = command.name + (command.takesArgument ? " " : "");
   closeCommandPicker();
   view.message.focus();
@@ -512,7 +536,13 @@ function chooseCommand(command, run) {
 }
 
 function handleComposerKey(event) {
-  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.isComposing || event.altKey) return;
+  if (event.key === "Enter" && !event.shiftKey && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    if (!view.send.disabled) view.composer.requestSubmit();
+    return;
+  }
+  if (event.ctrlKey || event.metaKey) return;
   if (event.key === "Enter" && voiceCapture?.recorder?.state === "recording") {
     event.preventDefault();
     voiceCapture.recorder.stop();
@@ -883,7 +913,7 @@ function renderTranscript(turns, runs) {
   currentRun = (active.find((run) => run.status !== "QUEUED") || active[0])?.id || null;
   if (stoppingRun && !active.some((run) => run.id === stoppingRun)) stoppingRun = null;
   renderStop();
-  if (firstRender || atEnd) scroll.scrollTop = scroll.scrollHeight;
+  if (firstRender || atEnd) scroll.scrollTop = view.empty.hidden ? scroll.scrollHeight : 0;
   if (turns && view.usageDialog.open) refreshUsage(firstRender && usageScope === "chat");
 }
 
@@ -1188,7 +1218,6 @@ async function changeChat(id) {
   if (changingSession) return;
   const expected = generation;
   changingSession = true;
-  view.newChat.disabled = true;
   updateComposer();
   setWorkspaceStatus("");
   try {
@@ -1201,7 +1230,6 @@ async function changeChat(id) {
     failed(error, "Couldn’t open the chat. Try again when ModelFlow is reachable.", expected);
   } finally {
     changingSession = false;
-    view.newChat.disabled = false;
     updateComposer();
     if (expected === generation) requestRefresh();
   }
@@ -1210,6 +1238,54 @@ async function changeChat(id) {
 function chooseChat(id) {
   if (id === selected) selectChat(id, true);
   else changeChat(id);
+}
+
+function confirmChatDeletion(id) {
+  if (view.deleteChatDialog.open) return;
+  chatToDelete = id;
+  view.deleteChatDescription.textContent = `“${titleFor(id)}” will be permanently removed from your chat history.`;
+  showMessage(view.deleteChatError);
+  view.deleteChatDialog.showModal();
+}
+
+async function deleteChat(event) {
+  event.preventDefault();
+  if (!chatToDelete || view.confirmDeleteChat.disabled) return;
+  const id = chatToDelete;
+  const expected = generation;
+  view.confirmDeleteChat.disabled = true;
+  view.cancelDeleteChat.disabled = true;
+  view.confirmDeleteChat.textContent = "Deleting…";
+  showMessage(view.deleteChatError);
+  try {
+    await api(`/api/sessions/${id}`, { method: "DELETE" });
+    if (expected !== generation) return;
+    sessionRequest++;
+    workspaceRequest++;
+    sessions = sessions.filter((session) => session.id !== id);
+    view.deleteChatDialog.close();
+    if (selected === id) {
+      view.message.value = "";
+      selectChat(null, true);
+    } else {
+      renderSidebar();
+      const selectedChat = view.sessionList.querySelector('[aria-current="true"]');
+      (selectedChat?.getClientRects().length ? selectedChat : view.topNewChat).focus();
+    }
+    drafts.delete(id);
+    setWorkspaceStatus("Chat deleted.");
+    requestRefresh();
+  } catch (error) {
+    const message = error.status === 409 ? "Wait for this chat’s requests to finish or stop them first."
+      : error.status === 404 ? "This chat is no longer available."
+      : "Couldn’t delete the chat. Try again when ModelFlow is reachable.";
+    failed(error, message, expected, view.deleteChatError);
+    if (error.status === 404 && expected === generation) requestRefresh();
+  } finally {
+    view.confirmDeleteChat.disabled = false;
+    view.cancelDeleteChat.disabled = false;
+    view.confirmDeleteChat.textContent = "Delete chat";
+  }
 }
 
 function postMessage(sessionId, message) {
@@ -1350,6 +1426,9 @@ async function runCommand(result, sessionId) {
       selectChat(result.sessionId, true);
       view.message.focus();
       break;
+    case "DELETE":
+      confirmChatDeletion(result.sessionId);
+      break;
     case "HISTORY":
     case "HELP":
       openCommandDialog(result);
@@ -1484,6 +1563,32 @@ view.backToChat.addEventListener("click", () => {
   view.title.focus();
 });
 view.newChat.addEventListener("click", () => changeChat());
+view.topNewChat.addEventListener("click", () => changeChat());
+view.deleteChatForm.addEventListener("submit", deleteChat);
+view.cancelDeleteChat.addEventListener("click", () => view.deleteChatDialog.close());
+view.deleteChatDialog.addEventListener("cancel", (event) => {
+  if (view.confirmDeleteChat.disabled) event.preventDefault();
+});
+view.deleteChatDialog.addEventListener("close", () => {
+  if (!view.deleteChatDialog.open) chatToDelete = null;
+});
+view.showCommands.addEventListener("click", async () => {
+  const expected = generation;
+  try {
+    if (!commandCatalog) await refreshCommands(expected);
+    if (expected === generation && !view.commandDialog.open) openCommandDialog({ action: "HELP" });
+  } catch (error) {
+    failed(error, "Couldn’t load the commands.", expected);
+  }
+});
+view.promptStarters.addEventListener("click", (event) => {
+  const starter = event.target.closest("[data-prompt]");
+  if (!starter || starter.disabled) return;
+  const draft = view.message.value;
+  view.message.value = draft.trim() ? `${draft}\n\n${starter.dataset.prompt}` : starter.dataset.prompt;
+  closeCommandPicker();
+  view.message.focus();
+});
 view.composer.addEventListener("submit", sendMessage);
 view.message.addEventListener("input", () => {
   commandsDismissed = false;
