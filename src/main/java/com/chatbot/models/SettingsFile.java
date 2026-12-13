@@ -56,7 +56,8 @@ public final class SettingsFile {
 	private void write(List<String> lines) throws IOException {
 		Files.createDirectories(file.toAbsolutePath().getParent());
 		Path temporary = file.resolveSibling(file.getFileName() + "." + ProcessHandle.current().pid() + ".tmp");
-		Files.write(temporary, lines, StandardCharsets.UTF_8);
+		// "\n" on every OS, matching the modelflow CLI; Java properties and the CLI read either ending.
+		Files.writeString(temporary, lines.isEmpty() ? "" : String.join("\n", lines) + "\n", StandardCharsets.UTF_8);
 		try {
 			Files.setPosixFilePermissions(temporary, PosixFilePermissions.fromString("rw-------"));
 		} catch (UnsupportedOperationException windows) {
