@@ -43,8 +43,8 @@ final class ProgressiveTools extends ToolCallingAdvisor {
 			Call listed tools directly. Load known names with load_tools. Otherwise search_available_tools by capability.
 			Exact search matches load automatically. Call loaded tools next round. Inspect schemas with get_tool_details.
 			""";
-	private static final List<String> DEFAULT_TOOLS = List.of("findFiles", "readTextFile", "createFile", "editFile", "appendToFile",
-			"replaceFile");
+	private static final List<String> DEFAULT_TOOLS = List.of("findFiles", "readTextFile", "createFile", "editFile",
+			"appendToFile");
 	private static final Pattern REPAIR = Pattern.compile(
 			"^(?:please +)?(?:fix|repair|debug|still (?:not fix(?:ed)?|broken|failing))\\b",
 			Pattern.CASE_INSENSITIVE);

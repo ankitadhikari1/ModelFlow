@@ -756,6 +756,27 @@ kbd { font-family: inherit; font-weight: 650; }
 .delete-chat-dialog .form-error { color: var(--error); }
 .delete-chat-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 .dialog-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 12px; }
+.generated-images {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
+  gap: 16px;
+  margin-top: 14px;
+}
+.generated-image { margin: 0; }
+.message-model .generated-image { max-width: 540px; }
+#image-mode[aria-pressed="true"] { background: var(--wash); border-color: currentColor; }
+.generated-image img {
+  display: block;
+  width: 100%;
+  max-height: 54dvh;
+  aspect-ratio: 1;
+  object-fit: contain;
+  border-radius: 10px;
+  background: var(--wash);
+}
+.generated-image a { display: inline-block; margin-top: 6px; }
+#image-gallery-status { margin-top: 10px; }
+
 .dialog-head h2 { font-size: 22px; letter-spacing: -.035em; }
 .approval-feedback, .no-approvals { margin: 10px 0; }
 .no-approvals { color: var(--muted); }

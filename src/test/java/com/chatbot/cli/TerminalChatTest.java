@@ -201,7 +201,7 @@ class TerminalChatTest {
 		ConsoleInput console = mock(ConsoleInput.class);
 		when(console.openInteractive()).thenReturn(true);
 		when(console.hasLineEditor()).thenReturn(true);
-		when(console.readChatLine(anyString())).thenReturn("/borwser-connect", "/borwser-connect refresh", "/exit");
+		when(console.readChatLine(anyString())).thenReturn("/browser-connect", "/browser-connect refresh", "/exit");
 		CompanionPin pin = new CompanionPin();
 		String original = pin.availableCode().orElseThrow();
 		TerminalChat terminal = new TerminalChat(null, console, null, null, null, false);

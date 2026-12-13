@@ -1,9 +1,6 @@
 package com.chatbot.cli;
 
-import java.awt.Toolkit;
-import java.awt.datatransfer.StringSelection;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.text.BreakIterator;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -29,6 +26,8 @@ import org.jline.utils.AttributedString;
 import org.jline.utils.AttributedStringBuilder;
 import org.jline.utils.AttributedStyle;
 import org.jline.utils.InfoCmp.Capability;
+
+import com.chatbot.tools.HostPlatform;
 
 final class CommandLineEditor extends LineReaderImpl {
 
@@ -227,26 +226,7 @@ final class CommandLineEditor extends LineReaderImpl {
 	}
 
 	private static void writeClipboard(String text) throws IOException, InterruptedException {
-		if (!System.getProperty("os.name", "").startsWith("Mac")) {
-			Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(text), null);
-			return;
-		}
-		ProcessBuilder command = new ProcessBuilder("/usr/bin/pbcopy")
-				.redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD);
-		command.environment().put("LC_ALL", "en_US.UTF-8");
-		Process process = command.start();
-		try {
-			try (var input = process.getOutputStream()) {
-				input.write(text.getBytes(StandardCharsets.UTF_8));
-			}
-			if (!process.waitFor(2, TimeUnit.SECONDS) || process.exitValue() != 0) {
-				throw new IOException("pbcopy failed");
-			}
-		} finally {
-			if (process.isAlive()) {
-				process.destroyForcibly();
-			}
-		}
+		HostPlatform.copyToClipboard(text);
 	}
 
 	@FunctionalInterface

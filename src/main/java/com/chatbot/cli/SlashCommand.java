@@ -8,7 +8,7 @@ import com.chatbot.router.ModelType;
 public record SlashCommand(String name, String description, boolean takesArgument) {
 
 	static final int NAME_COLUMN_WIDTH = 12;
-	public static final String BROWSER_CONNECT = "/borwser-connect";
+	public static final String BROWSER_CONNECT = "/browser-connect";
 	public static final List<SlashCommand> ALL = List.of(
 			new SlashCommand("/help", "Show the command list"),
 			new SlashCommand("/listen", "Speak a message (press Enter to stop)"),
@@ -18,6 +18,7 @@ public record SlashCommand(String name, String description, boolean takesArgumen
 			new SlashCommand("/cloud", "Pin routing to the strong cloud model"),
 			new SlashCommand("/auto", "Restore automatic model routing"),
 			new SlashCommand("/team", "Split a task across parallel subagents", true),
+			new SlashCommand("/image", "Generate and save a PNG image", true),
 			new SlashCommand("/diff", "Show the latest file changes"),
 			new SlashCommand("/usage", "Show session token usage by model"),
 			new SlashCommand("/usage all", "Show token usage across saved sessions"),

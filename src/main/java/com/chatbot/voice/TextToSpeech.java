@@ -1,8 +1,11 @@
 package com.chatbot.voice;
 
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
+
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioSystem;
+import javax.sound.sampled.LineUnavailableException;
+import javax.sound.sampled.SourceDataLine;
 import java.util.regex.Pattern;
 
 import org.springframework.ai.audio.tts.TextToSpeechPrompt;
@@ -11,7 +14,10 @@ import org.springframework.ai.openai.OpenAiAudioSpeechOptions;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-/** Reads text aloud: OpenAI makes the audio, macOS {@code afplay} plays it. */
+/**
+ * Reads text aloud: OpenAI makes raw PCM audio and Java Sound plays it, so it works the same on macOS, Windows
+ * and Linux without an external player.
+ */
 @Service
 public class TextToSpeech {
 
@@ -44,23 +50,38 @@ public class TextToSpeech {
 		OpenAiAudioSpeechOptions options = OpenAiAudioSpeechOptions.builder()
 				.model(speechModel)
 				.voice(voice)
-				.responseFormat(OpenAiAudioSpeechOptions.AudioResponseFormat.MP3)
+				.responseFormat(OpenAiAudioSpeechOptions.AudioResponseFormat.PCM)
 				.build();
 
 		byte[] audio = model.call(new TextToSpeechPrompt(spoken, options)).getResult().getOutput();
+		play(audio);
+	}
 
-		Path file = Files.createTempFile("reply-", ".mp3");
+	/** OpenAI's PCM output: 24 kHz, 16-bit signed little-endian, mono. */
+	static final AudioFormat PCM_FORMAT = new AudioFormat(24_000f, 16, 1, true, false);
+
+	private static void play(byte[] pcm) throws IOException, InterruptedException {
+		SourceDataLine line;
 		try {
-			Files.write(file, audio);
-			Process player = new ProcessBuilder("afplay", file.toString())
-					.redirectOutput(ProcessBuilder.Redirect.DISCARD)
-					.redirectError(ProcessBuilder.Redirect.DISCARD)
-					.start();
-			if (player.waitFor() != 0) {
-				throw new IOException("afplay could not play the reply audio.");
+			line = AudioSystem.getSourceDataLine(PCM_FORMAT);
+			line.open(PCM_FORMAT);
+		} catch (LineUnavailableException | IllegalArgumentException exception) {
+			throw new IOException("No audio output device is available.", exception);
+		}
+		try {
+			line.start();
+			int chunk = 4_800; // 100 ms, so an interrupt stops playback quickly.
+			for (int offset = 0; offset < pcm.length; offset += chunk) {
+				if (Thread.currentThread().isInterrupted()) {
+					line.stop();
+					line.flush();
+					throw new InterruptedException("Playback stopped");
+				}
+				line.write(pcm, offset, Math.min(chunk, pcm.length - offset) & ~1);
 			}
+			line.drain();
 		} finally {
-			Files.deleteIfExists(file);
+			line.close();
 		}
 	}
 

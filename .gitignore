@@ -10,6 +10,7 @@ target/
 laya-service/venv/
 __pycache__/
 logs/
+/generated_image/
 /memory/memory.md
 /history/sessions/
 /history/reminders/

@@ -194,11 +194,11 @@ class InteractiveChatTest {
 		TestConsole console = new TestConsole();
 		ChatService chat = chat(console, prompt -> prompt.getInstructions().getLast() instanceof ToolResponseMessage
 				? answer("Updated the note.")
-				: answer("I’ll update the note.").concatWith(toolCall("replace", "replaceFile", arguments)));
+				: answer("I’ll update the note.").concatWith(toolCall("replace", "createFile", arguments)));
 		try (TerminalRun ignored = run(chat, console)) {
 			console.send("Update the note");
 			String beforeApproval = console.awaitOutput("Waiting for approval");
-			assertFalse(beforeApproval.contains("Tool call · replaceFile"), beforeApproval);
+			assertFalse(beforeApproval.contains("Tool call · createFile"), beforeApproval);
 			assertFalse(beforeApproval.contains(arguments), beforeApproval);
 			assertTrue(beforeApproval.contains("I’ll update the note.\n"), beforeApproval);
 			assertFalse(beforeApproval.contains("Completed"), beforeApproval);
@@ -209,7 +209,7 @@ class InteractiveChatTest {
 
 			console.send("approve");
 			String afterApproval = console.awaitOutput("✓ Completed");
-			assertFalse(afterApproval.contains("Tool result · replaceFile"), afterApproval);
+			assertFalse(afterApproval.contains("Tool result · createFile"), afterApproval);
 			assertTrue(afterApproval.contains("Updated the note."), afterApproval);
 			assertEquals("updated", Files.readString(file));
 			assertEquals("COMPLETED", chat.runStatus(pending.id()).status().name());

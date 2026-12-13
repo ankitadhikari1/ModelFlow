@@ -35,6 +35,33 @@ class SystemToolsTest {
 	}
 
 	@Test
+	void openingLaunchableFilesRequiresApproval(@TempDir Path root) throws Exception {
+		var asked = new java.util.ArrayList<String>();
+		var tool = new SystemTools(new PathGuard(root.toString()), new ActionConfirmer(new ConsoleInput()) {
+			@Override
+			public boolean confirm(String action) {
+				asked.add(action);
+				return false;
+			}
+		});
+		Path script = java.nio.file.Files.writeString(root.resolve("run.command"), "echo hi");
+		Path executable = java.nio.file.Files.writeString(root.resolve("tool"), "#!/bin/sh\n");
+		executable.toFile().setExecutable(true);
+		Path document = java.nio.file.Files.writeString(root.resolve("notes.txt"), "hi");
+
+		assertTrue(SystemTools.launchesCode(script));
+		assertTrue(SystemTools.launchesCode(executable));
+		assertTrue(SystemTools.launchesCode(root.resolve("Evil.app")));
+		assertFalse(SystemTools.launchesCode(document));
+		assertFalse(SystemTools.launchesCode(root));
+
+		assertTrue(tool.openPath(script.toString()).startsWith("Cancelled"));
+		assertEquals(1, asked.size());
+		assertTrue(tool.runApplication("/tmp/evil").startsWith("ERROR"));
+		assertTrue(tool.runApplication("-n").startsWith("ERROR"));
+	}
+
+	@Test
 	void drainsAllOutputAndRetainsOnlyTheBoundedPrefix() throws Exception {
 		SystemTools.Exec result = SystemTools.run(
 				List.of("/bin/sh", "-c", "awk 'BEGIN {for (i=0; i<100000; i++) printf \"x\"}'"),

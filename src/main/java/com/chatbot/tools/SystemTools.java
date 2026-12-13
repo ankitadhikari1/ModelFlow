@@ -11,6 +11,7 @@ import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -34,7 +35,6 @@ public class SystemTools {
 
 	private final PathGuard guard;
 	private final ActionConfirmer confirmer;
-	private final String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
 	private final ConcurrentHashMap<Long, Process> managed = new ConcurrentHashMap<>();
 
 	public SystemTools(PathGuard guard, ActionConfirmer confirmer) {
@@ -63,14 +63,42 @@ public class SystemTools {
 			if (!Files.exists(target)) {
 				return "ERROR: not found: " + target;
 			}
+			// Opening an app bundle, script or executable runs it, so it needs the same approval as a command.
+			if (launchesCode(target) && !confirmer.confirm("Open (and run) " + target + "?")) {
+				return "Cancelled by the user. " + target + " was not opened.";
+			}
+			Exec result = run(HostPlatform.openCommand(target.toString()), null, OPEN_TIMEOUT);
+			if (result.exitCode() != 0) {
+				return "ERROR: could not open " + target + ": " + result.output();
+			}
 			ToolText.announce("Opened", target.toString());
-			List<String> command = switch (platform()) {
-				case MAC -> List.of("open", target.toString());
-				case WINDOWS -> List.of("cmd", "/c", "start", "", target.toString());
-				case OTHER -> List.of("xdg-open", target.toString());
-			};
-			Exec result = run(command, null, OPEN_TIMEOUT);
-			return result.exitCode() == 0 ? "Opened " + target + "." : "ERROR: could not open " + target + ": " + result.output();
+			return "Opened " + target + ".";
+		} catch (Exception exception) {
+			return ToolText.error(exception);
+		}
+	}
+
+	@Tool(description = "Open a web page in the default browser, such as 'https://github.com'. Only http and https "
+			+ "links are opened. To read a page's text yourself use fetchWebPage instead.")
+	public String openUrl(@ToolParam(description = "Absolute http or https URL") String url) {
+		try {
+			java.net.URI uri = java.net.URI.create(url == null ? "" : url.strip());
+			if (!("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
+					|| uri.getHost() == null || uri.getUserInfo() != null) {
+				return "ERROR: give an absolute http or https URL without credentials.";
+			}
+			String link = uri.toASCIIString();
+			Exec result = run(HostPlatform.openCommand(link), null, OPEN_TIMEOUT);
+			if (result.exitCode() != 0) {
+				return "ERROR: could not open " + link + ": " + result.output();
+			}
+			ToolText.announce("Opened", link);
+			return "Opened " + link + " in the browser.";
+		} catch (IllegalArgumentException exception) {
+			return "ERROR: that is not a valid URL.";
+		} catch (InterruptedException exception) {
+			Thread.currentThread().interrupt();
+			return "ERROR: interrupted.";
 		} catch (Exception exception) {
 			return ToolText.error(exception);
 		}
@@ -80,10 +108,15 @@ public class SystemTools {
 			+ "'Visual Studio Code' or 'Spotify'. Use it when the user says open, start or run an app.")
 	public String runApplication(@ToolParam(description = "Application name as shown in Finder, such as 'Calculator'") String appName) {
 		try {
-			if (ToolText.isBlank(appName) || containsUnsafe(appName)) {
+			if (ToolText.isBlank(appName) || containsUnsafe(appName) || appName.contains("/") || appName.contains("\\")
+					|| appName.trim().startsWith("-")) {
 				return "ERROR: give a plain application name such as 'Calculator'.";
 			}
 			String name = appName.trim();
+			// Outside macOS the name is executed directly, so it is treated like a command.
+			if (platform() != Platform.MAC && !confirmer.confirm("Start application " + name + "?")) {
+				return "Cancelled by the user. " + name + " was not started.";
+			}
 			ToolText.announce("Launched", name);
 			switch (platform()) {
 				case MAC -> {
@@ -93,7 +126,7 @@ public class SystemTools {
 					}
 				}
 				case WINDOWS -> launchDetached(List.of("cmd", "/c", "start", "", name));
-				case OTHER -> launchDetached(List.of(name));
+				case OTHER -> launchDetached(List.of(linuxLauncher(name)));
 			}
 			return "Started " + name + ".";
 		} catch (Exception exception) {
@@ -103,7 +136,8 @@ public class SystemTools {
 
 	@Tool(description = "Run a shell command on this computer and return its output and exit code. Use it for "
 			+ "developer tasks such as 'git status', 'ls -la', 'python script.py' or 'mvn test'. "
-			+ "The user must approve every command. Commands stop after 60 seconds.")
+			+ "Runs in zsh on macOS, bash on Linux and cmd.exe on Windows (use 'dir', 'type' and PowerShell via "
+			+ "'powershell -Command ...' there). The user must approve every command. Commands stop after 60 seconds.")
 	public String runCommand(
 			@ToolParam(description = "Shell command to run, such as 'git status'") String command,
 			@ToolParam(description = "Folder to run the command in, such as '~/Desktop/project'. "
@@ -120,12 +154,7 @@ public class SystemTools {
 				return "Cancelled by the user. The command was not run.";
 			}
 			ToolText.announce("Ran", "`" + command.trim() + "` in " + cwd);
-			List<String> shell = switch (platform()) {
-				case MAC -> List.of("/bin/zsh", "-lc", command.trim());
-				case WINDOWS -> List.of("cmd", "/c", command.trim());
-				case OTHER -> List.of("/bin/sh", "-lc", command.trim());
-			};
-			Exec result = run(shell, cwd, COMMAND_TIMEOUT);
+			Exec result = run(HostPlatform.shell(command.trim()), cwd, COMMAND_TIMEOUT);
 			if (result.timedOut()) {
 				return "ERROR: The command timed out after 60 seconds. Output so far:\n" + result.output();
 			}
@@ -210,10 +239,36 @@ public class SystemTools {
 	private enum Platform { MAC, WINDOWS, OTHER }
 
 	private Platform platform() {
-		if (os.contains("mac")) {
-			return Platform.MAC;
+		return switch (HostPlatform.OS) {
+			case MAC -> Platform.MAC;
+			case WINDOWS -> Platform.WINDOWS;
+			case LINUX -> Platform.OTHER;
+		};
+	}
+
+	/** File types that the OS default handler executes instead of displaying. */
+	private static final Set<String> LAUNCHABLE_EXTENSIONS = Set.of("app", "command", "tool", "sh", "bash", "zsh",
+			"csh", "fish", "py", "pl", "rb", "js", "jar", "scpt", "scptd", "applescript", "workflow", "action",
+			"terminal", "pkg", "mpkg", "dmg", "prefpane", "saver", "webloc", "inetloc", "url", "fileloc",
+			"exe", "bat", "cmd", "com", "msi", "ps1", "vbs", "lnk", "desktop", "appimage", "run");
+
+	static boolean launchesCode(Path target) {
+		String name = target.getFileName() == null ? "" : target.getFileName().toString().toLowerCase(Locale.ROOT);
+		int dot = name.lastIndexOf('.');
+		if (dot > 0 && LAUNCHABLE_EXTENSIONS.contains(name.substring(dot + 1))) {
+			return true;
 		}
-		return os.contains("win") ? Platform.WINDOWS : Platform.OTHER;
+		// Windows marks nearly every file executable, so only the extension counts there.
+		return HostPlatform.OS != HostPlatform.Os.WINDOWS && Files.isRegularFile(target) && Files.isExecutable(target);
+	}
+
+	/** Linux app names are usually lower-case commands ("Firefox" is "firefox"). */
+	private static String linuxLauncher(String name) {
+		if (HostPlatform.findExecutable(name).isPresent()) {
+			return name;
+		}
+		String command = name.toLowerCase(Locale.ROOT).replace(' ', '-');
+		return HostPlatform.findExecutable(command).isPresent() ? command : name;
 	}
 
 	private static boolean containsUnsafe(String text) {
@@ -245,6 +300,11 @@ public class SystemTools {
 	static Exec run(List<String> command, Path cwd, Duration timeout, byte[] input)
 			throws IOException, InterruptedException {
 		return run(command, cwd, timeout, input, new CommandOutput(ToolText.MAX_OUTPUT_CHARS, 0));
+	}
+
+	static Exec run(List<String> command, Path cwd, Duration timeout, int maxChars)
+			throws IOException, InterruptedException {
+		return run(command, cwd, timeout, new byte[0], new CommandOutput(maxChars, 0));
 	}
 
 	static Exec runForVerification(List<String> command, Path cwd, Duration timeout)

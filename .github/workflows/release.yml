@@ -1,0 +1,101 @@
+name: Release
+
+# Publish a version:
+#   1. Set "version" in npm/package.json (for example 0.2.0) and commit it.
+#   2. git tag v0.2.0 && git push origin v0.2.0
+# This builds the app JAR, attaches it to a GitHub release, publishes `modelflow-cli` to npm,
+# then installs it from npm on macOS, Windows and Linux to check that it works.
+# Requires the repository secret NPM_TOKEN (an npm "Automation" or granular publish token).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches npm/package.json
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          package_version="$(node -p "require('./npm/package.json').version")"
+          if [ "$version" != "$package_version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match npm/package.json version $package_version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Test and build
+        run: ./mvnw -B -Dgroups='!integration' package
+
+      - name: Prepare release files
+        run: |
+          mkdir dist
+          jar="dist/modelflow-${{ steps.version.outputs.version }}.jar"
+          cp target/modelflow-*.jar "$jar"
+          (cd dist && sha256sum "$(basename "$jar")" > "$(basename "$jar").sha256")
+          cat dist/*.sha256
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "ModelFlow $GITHUB_REF_NAME" --generate-notes
+
+  publish-npm:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          registry-url: https://registry.npmjs.org
+      - name: Test the CLI
+        working-directory: npm
+        run: npm test
+      - name: Publish to npm
+        working-directory: npm
+        run: npm publish --access public --provenance
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  verify:
+    name: Install from npm (${{ matrix.os }})
+    needs: [build, publish-npm]
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install and download the app
+        shell: bash
+        run: |
+          version="${{ needs.build.outputs.version }}"
+          for attempt in 1 2 3 4 5; do
+            npm install -g "modelflow-cli@$version" && break
+            echo "npm has not served $version yet; retrying in 30 s"; sleep 30
+          done
+          modelflow --version
+          modelflow update
+          modelflow doctor || true
