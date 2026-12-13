@@ -44,7 +44,7 @@ import reactor.core.publisher.Mono;
 class ProgressiveToolDiscoveryTest {
 
 	private static final Set<String> STARTING = Set.of("search_available_tools", "get_tool_details", "load_tools",
-			"findFiles", "readTextFile", "createFile", "editFile", "appendToFile", "replaceFile");
+			"findFiles", "readTextFile", "createFile", "editFile", "appendToFile");
 	private static final ObjectMapper JSON = new ObjectMapper();
 
 	@TempDir
@@ -76,7 +76,7 @@ class ProgressiveToolDiscoveryTest {
 		ToolCall[] writes = new ToolCall[names.length];
 		for (int i = 0; i < names.length; i++) {
 			String args = JSON.writeValueAsString(Map.of("path", project.resolve(names[i]).toString(), "content", bodies[i]));
-			writes[i] = call("file" + i, i == 0 ? "replaceFile" : "createFile", args);
+			writes[i] = call("file" + i, "createFile", args);
 		}
 		var service = service(prompt -> prompt.getInstructions().getLast() instanceof ToolResponseMessage
 				? answer("Created three files.") : calls(writes));
@@ -90,7 +90,7 @@ class ProgressiveToolDiscoveryTest {
 		AtomicInteger rounds = new AtomicInteger();
 		var service = service(prompt -> switch (rounds.getAndIncrement()) {
 			case 0 -> calls(call("load", "load_tools", "{\"toolNames\":[\"calculate\"]}"));
-			case 1 -> calls(call("sum", "calculate", "{\"left\":\"0.1\",\"operation\":\"add\",\"right\":\"0.2\"}"));
+			case 1 -> calls(call("sum", "calculate", "{\"expression\":\"0.1 + 0.2\"}"));
 			default -> {
 				assertTrue(results(prompt).getLast().responseData().contains("0.3"));
 				yield answer("0.3");

@@ -45,6 +45,11 @@ const view = {
   empty: byId("empty-chat"),
   promptStarters: byId("prompt-starters"),
   messages: byId("messages"),
+  imageGallery: byId("image-gallery"),
+  imageGalleryStatus: byId("image-gallery-status"),
+  generatedImages: byId("generated-images"),
+  generateImage: byId("generate-image"),
+  imageMode: byId("image-mode"),
   liveMessages: byId("live-messages"),
   routingStatus: byId("routing-status"),
   routedModel: byId("routed-model"),
@@ -153,6 +158,7 @@ let localThinking = null;
 let approvalKey = "";
 let sidebarKey = "";
 let sending = false;
+let imageMode = false;
 let changingSession = false;
 let chatToDelete = null;
 let pendingModel;
@@ -264,6 +270,9 @@ function setConnected(value) {
     if (view.usageDialog.open) view.usageDialog.close();
     if (view.verificationDialog.open) view.verificationDialog.close();
     if (view.commandDialog.open) view.commandDialog.close();
+    if (view.imageGallery.open) view.imageGallery.close();
+    view.generatedImages.replaceChildren();
+    imageMode = false;
     if (view.deleteChatDialog.open) view.deleteChatDialog.close();
     discardVoiceCapture();
     stopSpeaking();
@@ -419,6 +428,8 @@ function updateComposer() {
   view.stopRecording.hidden = !recording;
   view.send.hidden = recording;
   view.send.disabled = busy;
+  view.imageMode.disabled = busy;
+  view.imageMode.setAttribute("aria-pressed", String(imageMode));
   view.newChat.disabled = changingSession;
   view.topNewChat.disabled = changingSession;
   for (const button of view.promptStarters.querySelectorAll("button")) button.disabled = busy;
@@ -432,7 +443,8 @@ function renderStop() {
   const label = stopping ? "Stopping…" : "Stop";
   if (view.stopLabel.textContent !== label) view.stopLabel.textContent = label;
   view.stop.setAttribute("aria-label", stopping ? "Stopping generation" : "Stop generation");
-  const placeholder = currentRun === null ? "Message ModelFlow…" : "Queue a follow-up…";
+  const placeholder = imageMode ? "Describe the image to generate…"
+    : currentRun === null ? "Message ModelFlow…" : "Queue a follow-up…";
   if (view.message.placeholder !== placeholder) view.message.placeholder = placeholder;
 }
 
@@ -613,7 +625,7 @@ function handleComposerKey(event) {
         return;
     }
   }
-  if (event.key === "Enter" && view.message.value.trimStart().startsWith("/")) {
+  if (event.key === "Enter" && (imageMode || view.message.value.trimStart().startsWith("/"))) {
     event.preventDefault();
     if (!view.send.disabled) view.composer.requestSubmit();
   }
@@ -630,6 +642,7 @@ function modelLabel(tier, model) {
 }
 
 function answeredModel(turn) {
+  if (turn.image) return turn.image.model;
   const lastStream = turn.usage?.findLast((stream) => stream.tier === turn.model && stream.completed);
   return modelLabel(turn.model, lastStream?.model);
 }
@@ -637,11 +650,12 @@ function answeredModel(turn) {
 function renderRouting(run) {
   const turn = currentTurns?.at(-1);
   let model = "";
-  if (run?.model) model = `In use · ${modelLabel(run.model, modelNames[run.model])}`;
+  if (run?.imageModel) model = `In use · ${run.imageModel}`;
+  else if (run?.model) model = `In use · ${modelLabel(run.model, modelNames[run.model])}`;
   else if (run?.status === "RUNNING") model = "Selecting a model…";
   else if (turn) model = `Last used · ${answeredModel(turn)}`;
   view.routingStatus.hidden = !model;
-  view.routingStatus.dataset.active = String(Boolean(run?.model));
+  view.routingStatus.dataset.active = String(Boolean(run?.model || run?.imageModel));
   if (view.routedModel.textContent !== model) view.routedModel.textContent = model;
 }
 
@@ -773,9 +787,15 @@ function requestTokens(usage) {
 function savedReply(turn, index) {
   const reply = make("article", "message message-model");
   const body = make("div", "message-text");
-  renderMarkdown(body, turn.assistant);
-  reply.append(make("p", "message-label", `ModelFlow · ${answeredModel(turn)}`), body);
+  reply.append(make("p", "message-label", `ModelFlow · ${answeredModel(turn)}`));
   const run = completedRuns.get(index);
+  if (turn.image) {
+    reply.append(imageCard(turn.image.filename, `Generated image for: ${turn.user}`));
+    if (run?.detail) reply.append(make("p", "run-activity", run.detail));
+    return reply;
+  }
+  renderMarkdown(body, turn.assistant);
+  reply.append(body);
   if (run?.thinking) {
     const block = thinkingBlock(false);
     updateThinking(block, run);
@@ -851,7 +871,8 @@ function renderLiveRuns(runs) {
       card = { user, assistant, label, thought, tools, fileChanges, reply, activity };
       liveCards.set(run.id, card);
     }
-    card.label.textContent = run.model ? `ModelFlow · ${modelLabel(run.model, modelNames[run.model])}` : "ModelFlow";
+    const model = run.imageModel || modelLabel(run.model, modelNames[run.model]);
+    card.label.textContent = model ? `ModelFlow · ${model}` : "ModelFlow";
     updateThinking(card.thought, run);
     renderToolActivities(card.tools, run.tools);
     renderFileChanges(card.fileChanges, run.fileChanges);
@@ -912,13 +933,13 @@ function renderTranscript(turns, runs) {
     currentTurns = turns;
     if (!firstRender && speakReplies) {
       for (const turn of turns.slice(previousTurns)) {
-        if (turn.assistant.trim()) window.speechSynthesis.speak(new SpeechSynthesisUtterance(turn.assistant));
+        if (!turn.image && turn.assistant.trim()) window.speechSynthesis.speak(new SpeechSynthesisUtterance(turn.assistant));
       }
     }
   }
   const changedActivity = new Set();
   for (const run of runs) {
-    if ((!run.thinking && !run.tools?.length) || run.status !== "COMPLETED"
+    if ((!run.thinking && !run.tools?.length && !(run.imageModel && run.detail)) || run.status !== "COMPLETED"
         || currentTurns?.[run.turnIndex]?.user !== run.message || completedRuns.has(run.turnIndex)) continue;
     completedRuns.set(run.turnIndex, run);
     changedActivity.add(run.turnIndex);
@@ -1358,6 +1379,7 @@ async function refresh() {
     const work = [refreshWorkspace(expected)];
     if (Date.now() - lastSessionRefresh > 12000) work.push(refreshSidebar(expected));
     if (commandCatalog === null) work.push(refreshCommands(expected));
+    if (view.imageGallery.open) work.push(refreshImages(expected));
     await Promise.all(work);
     if (expected === generation && view.workspaceStatus.dataset.source === "poll") setWorkspaceStatus("");
   } catch (error) {
@@ -1376,6 +1398,40 @@ async function refresh() {
       scheduleRefresh();
     }
   }
+}
+
+function imageCard(filename, description = "Generated image") {
+  const url = `/api/images/${encodeURIComponent(filename)}`;
+  const card = make("figure", "generated-image");
+  card.dataset.filename = filename;
+  const preview = make("img");
+  preview.src = url;
+  preview.alt = description;
+  preview.loading = "lazy";
+  const download = make("a", "", "Download PNG");
+  download.href = `${url}?download=true`;
+  download.download = filename;
+  card.append(preview, download);
+  return card;
+}
+
+async function refreshImages(expected) {
+  try {
+    const images = await api("/api/images");
+    if (expected !== generation || !view.imageGallery.open) return;
+    showMessage(view.imageGalleryStatus, images.length ? "" : "No images generated yet.");
+    if (images.length === view.generatedImages.children.length
+        && images.every((name, index) => name === view.generatedImages.children[index].dataset.filename)) return;
+    view.generatedImages.replaceChildren(...images.map((filename) => imageCard(filename)));
+  } catch (error) {
+    if (view.imageGallery.open) failed(error, "Couldn’t load generated images.", expected, view.imageGalleryStatus);
+  }
+}
+
+function openImageGallery() {
+  if (!view.imageGallery.open) view.imageGallery.showModal();
+  showMessage(view.imageGalleryStatus, "Loading images…");
+  scheduleRefresh(0);
 }
 
 async function refreshCommands(expected) {
@@ -1641,7 +1697,7 @@ async function sendMessage(event) {
   if (view.send.disabled) return;
   const text = view.message.value.trim();
   if (!text) return;
-  const command = text.startsWith("/");
+  const command = text.startsWith("/") ? text : imageMode ? `/image ${text}` : null;
   const expected = generation;
   const sessionId = selected;
   sending = true;
@@ -1651,7 +1707,7 @@ async function sendMessage(event) {
   try {
     const result = command ? await api("/api/workspace/commands", {
       method: "POST",
-      data: { command: text, sessionId, localThinking: view.localThinking.checked },
+      data: { command, sessionId, localThinking: view.localThinking.checked },
     }) : await postMessage(sessionId, text);
     if (expected !== generation) return;
     if (result?.action === "ERROR") {
@@ -1696,7 +1752,7 @@ function setPairMethod(useToken) {
   view.token.hidden = view.token.disabled = view.tokenLabel.hidden = !useToken;
   view.pairHint.textContent = useToken
     ? "Enter the access token configured for ModelFlow on your Mac."
-    : "Enter the four-digit PIN from Terminal. Run /borwser-connect to show it again.";
+    : "Enter the four-digit PIN from Terminal. Run /browser-connect to show it again.";
   view.pairSwitch.textContent = useToken ? "Use browser PIN instead" : "Use access token instead";
   showMessage(view.pairError);
 }
@@ -1733,9 +1789,9 @@ view.pair.addEventListener("submit", async (event) => {
         : useToken ? "Check the access token configured on your Mac."
           : "That PIN didn’t match. Check the four digits in Terminal.";
     } else if (error.status === 410) {
-      message = "This PIN has already been used. Run /borwser-connect refresh in Terminal for a new one.";
+      message = "This PIN has already been used. Run /browser-connect refresh in Terminal for a new one.";
     } else if (error.status === 429) {
-      message = "Too many PIN attempts. Run /borwser-connect refresh in Terminal for a new one.";
+      message = "Too many PIN attempts. Run /browser-connect refresh in Terminal for a new one.";
     }
     showMessage(view.pairError, message, true);
     input.focus();
@@ -1758,6 +1814,23 @@ async function signOut() {
   }
 }
 view.menuToggle.addEventListener("click", () => toggleMenu(view.menu.hidden, true));
+byId("menu-images").addEventListener("click", () => {
+  toggleMenu(false, true);
+  openImageGallery();
+});
+byId("sidebar-images").addEventListener("click", openImageGallery);
+view.generateImage.addEventListener("click", () => {
+  view.imageGallery.close();
+  toggleChats(false);
+  imageMode = true;
+  updateComposer();
+  view.message.focus();
+});
+view.imageMode.addEventListener("click", () => {
+  imageMode = !imageMode;
+  updateComposer();
+  view.message.focus();
+});
 view.signOut.addEventListener("click", () => {
   toggleMenu(false, true);
   signOut();

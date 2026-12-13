@@ -20,6 +20,7 @@ public final class ChatRun {
 	private final UUID id = UUID.randomUUID();
 	private final boolean terminal;
 	private final String message;
+	private final String imageModel;
 	private final ChatControl control;
 	private final Runnable onChange;
 	private final StringBuilder streamed = new StringBuilder();
@@ -34,9 +35,10 @@ public final class ChatRun {
 	private Snapshot snapshot;
 	private int turnIndex = -1;
 
-	ChatRun(UUID sessionId, String message, boolean terminal, ChatControl control, Runnable onChange) {
+	ChatRun(UUID sessionId, String message, boolean terminal, ChatControl control, Runnable onChange, String imageModel) {
 		this.terminal = terminal;
 		this.message = message;
+		this.imageModel = imageModel;
 		this.control = control;
 		this.onChange = onChange;
 		update(sessionId, Status.QUEUED, null, null);
@@ -44,6 +46,10 @@ public final class ChatRun {
 
 	public UUID id() {
 		return id;
+	}
+
+	String imageModel() {
+		return imageModel;
 	}
 
 	public boolean terminal() {
@@ -182,7 +188,7 @@ public final class ChatRun {
 		String output = reply == null && !streamed.isEmpty() ? streamed.toString() : reply;
 		String thought = thinking.isEmpty() ? null : thinking.toString();
 		Snapshot current = new Snapshot(id, sessionId, status, message, output, detail, turnIndex, control.selectedModel(),
-				thought, thinkingTruncated, status.isFinished() ? null : progress, fileChanges(), List.copyOf(tools));
+				thought, thinkingTruncated, status.isFinished() ? null : progress, fileChanges(), List.copyOf(tools), imageModel);
 		return pendingApprovals > 0 ? current.waitingForApproval() : current;
 	}
 
@@ -218,16 +224,16 @@ public final class ChatRun {
 
 	public record Snapshot(UUID id, UUID sessionId, Status status, String message, String reply, String detail,
 			int turnIndex, ModelType model, String thinking, boolean thinkingTruncated, String progress,
-			List<FileChange> fileChanges, List<ToolActivity> tools) {
+			List<FileChange> fileChanges, List<ToolActivity> tools, String imageModel) {
 		public Snapshot waitingForApproval() {
 			return status == Status.RUNNING
 					? new Snapshot(id, sessionId, Status.WAITING_FOR_APPROVAL, message, reply, detail, turnIndex,
-							model, thinking, thinkingTruncated, progress, fileChanges, tools) : this;
+							model, thinking, thinkingTruncated, progress, fileChanges, tools, imageModel) : this;
 		}
 
 		Snapshot withFileChanges(List<FileChange> changes) {
 			return new Snapshot(id, sessionId, status, message, reply, detail, turnIndex, model, thinking,
-					thinkingTruncated, progress, changes, tools);
+					thinkingTruncated, progress, changes, tools, imageModel);
 		}
 	}
 }

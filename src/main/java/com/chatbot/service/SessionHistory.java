@@ -311,7 +311,7 @@ public class SessionHistory {
 
 	@JsonIgnoreProperties("cloudContextEligible")
 	public record Turn(String user, String assistant, ModelType model, List<ModelUsage> usage,
-			boolean privateContext, List<FileChange> fileChanges) {
+			boolean privateContext, List<FileChange> fileChanges, GeneratedImage image) {
 
 		public Turn(String user, String assistant, ModelType model) {
 			this(user, assistant, model, List.of());
@@ -321,17 +321,27 @@ public class SessionHistory {
 			this(user, assistant, model, usage, false, List.of());
 		}
 
+		public Turn(String user, String assistant, ModelType model, List<ModelUsage> usage,
+				boolean privateContext, List<FileChange> fileChanges) {
+			this(user, assistant, model, usage, privateContext, fileChanges, null);
+		}
+
 		public Turn {
 			Objects.requireNonNull(user);
 			Objects.requireNonNull(assistant);
-			Objects.requireNonNull(model);
+			if (image == null) {
+				Objects.requireNonNull(model);
+			}
 			usage = usage == null ? List.of() : List.copyOf(usage);
 			fileChanges = fileChanges == null ? List.of() : List.copyOf(fileChanges);
 		}
 
 		Turn withPrivateContext() {
-			return privateContext ? this : new Turn(user, assistant, model, usage, true, fileChanges);
+			return privateContext ? this : new Turn(user, assistant, model, usage, true, fileChanges, image);
 		}
+	}
+
+	public record GeneratedImage(String filename, String model) {
 	}
 
 	public record ArchivedUsage(int sessions, long requests, long requestsWithoutUsage, int unreadableSessions,

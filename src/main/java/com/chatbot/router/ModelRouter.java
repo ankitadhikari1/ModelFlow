@@ -128,6 +128,18 @@ public class ModelRouter {
 	 * Routes a user message using the cloud circuit-breaker, deterministic pre-rules,
 	 * follow-up stickiness, and context-aware Laya classification.
 	 */
+	/** False when the Laya service is not installed: routing then uses only the built-in rules. */
+	private volatile boolean layaEnabled = true;
+
+	@Value("${laya.enabled:true}")
+	void setLayaEnabled(boolean layaEnabled) {
+		this.layaEnabled = layaEnabled;
+	}
+
+	public boolean layaEnabled() {
+		return layaEnabled;
+	}
+
 	public ModelType route(String message, List<Message> history, ModelType previousModel) {
 		long startNanos = System.nanoTime();
 		String trimmed = message == null ? "" : message.trim();
@@ -150,6 +162,12 @@ public class ModelRouter {
 			log.debug("Routing: sticky {} follow-up '{}' -> {}", previousModel, preview(trimmed), previousModel);
 			recordTelemetry(previousModel, "sticky", null, startNanos, trimmed);
 			return previousModel;
+		}
+
+		if (!layaEnabled) {
+			ModelType fallback = fallbackModel(previousModel);
+			recordTelemetry(fallback, "rules", null, startNanos, trimmed);
+			return fallback;
 		}
 
 		try {

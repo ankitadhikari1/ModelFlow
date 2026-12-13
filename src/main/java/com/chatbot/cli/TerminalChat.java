@@ -113,7 +113,6 @@ public class TerminalChat implements CommandLineRunner {
 	private volatile Turn activeTurn;
 	private volatile BrowserTerminalView browserTerminal;
 	private CompanionPin companionPin;
-
 	@Value("${chatbot.cli.enabled:true}")
 	private boolean cliEnabled = true;
 
@@ -299,6 +298,21 @@ public class TerminalChat implements CommandLineRunner {
 	}
 
 	private boolean execute(Input input, ChatControl control) {
+		if (input.generatesImage()) {
+			printInfo("Generating image…");
+			try {
+				var result = chatService.generateImage(input.sessionId(), input.text(), control);
+				printSuccess(result.response());
+				if (result.historyWarning() != null) {
+					printWarning(result.historyWarning());
+				}
+				messageCount++;
+			} catch (Exception exception) {
+				reportFailure(control, exception);
+			}
+			console.println();
+			return true;
+		}
 		if (input.generatesReply()) {
 			respond(input.sessionId(), input.text(), "/team".equals(input.command()), control);
 			return true;
@@ -337,6 +351,10 @@ public class TerminalChat implements CommandLineRunner {
 			return command == null || (("/team".equals(command) || "/privacy".equals(command)) && !text.isBlank());
 		}
 
+		boolean generatesImage() {
+			return "/image".equals(command) && !text.isBlank();
+		}
+
 		boolean managesPrivacy() {
 			return "/private".equals(command) || "/public".equals(command) || "/privacy".equals(command);
 		}
@@ -371,7 +389,7 @@ public class TerminalChat implements CommandLineRunner {
 
 		synchronized void enqueue(Input input) {
 			boolean queued = busy();
-			if ((input.generatesReply() || input.managesPrivacy()) && chatService != null
+			if ((input.generatesReply() || input.generatesImage() || input.managesPrivacy()) && chatService != null
 					&& (active == null || !active.input().selectsSession())
 					&& pending.stream().noneMatch(Input::selectsSession)) {
 				input = new Input(input.command(), input.text(), input.preferredModel(), chatService.retainActiveSession());
@@ -431,7 +449,8 @@ public class TerminalChat implements CommandLineRunner {
 				notice("Stopping the browser request.");
 				return;
 			}
-			if (active != null && active.input().generatesReply() && active.control().cancel()) {
+			if (active != null && (active.input().generatesReply() || active.input().generatesImage())
+					&& active.control().cancel()) {
 				notice("Stopping the current task.");
 			}
 		}
@@ -492,6 +511,11 @@ public class TerminalChat implements CommandLineRunner {
 		case "/exit":
 		case "/quit":
 			return false;
+
+		case "/image":
+			printWarning("Use /image <prompt>.");
+			console.println();
+			return true;
 
 		case "/help":
 			printHelp();
@@ -638,7 +662,9 @@ public class TerminalChat implements CommandLineRunner {
 			printUserMessage(transcriptText(turn.user()));
 			printBrowserAnswer(turn.assistant());
 			printFileChanges(turn.fileChanges(), false);
-			printRequestUsage(turn.usage());
+			if (turn.image() == null) {
+				printRequestUsage(turn.usage());
+			}
 			console.println();
 		}
 	}

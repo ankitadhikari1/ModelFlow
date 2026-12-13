@@ -2,17 +2,35 @@
 
 ModelFlow is a desktop AI assistant for the terminal and browser. It routes requests between a local Ollama model and two OpenAI tiers, with one conversation history shared across models. The browser companion connects to the same running application, so you can continue a chat or respond to a tool approval from either interface.
 
-[Quick start](#quick-start) · [Using ModelFlow](#using-modelflow) · [Privacy and data](#privacy-and-data) · [Configuration](#configuration) · [Development](#development)
+[Install](#install) · [Quick start](#quick-start-from-source) · [Using ModelFlow](#using-modelflow) · [Privacy and data](#privacy-and-data) · [Configuration](#configuration) · [Development](#development)
 
-## Quick start
+## Install
 
-You’ll need Java 21 or later, Python 3 with `venv`, Ollama, and an OpenAI API key. ModelFlow uses Maven Wrapper and reads a Git-ignored `.env` file from the repository root.
+```bash
+npm install -g modelflow-cli
+modelflow
+```
+
+The first run asks for your OpenAI API key and downloads everything else it needs, including Java if you don't have it. Settings and chats live in `~/.modelflow`. Run `modelflow setup` to change keys or enable the local model, and `modelflow doctor` to check your setup. [CLI details](npm/README.md)
+
+## Quick start (from source)
+
+ModelFlow runs on macOS, Windows, and Linux. You’ll need Java 21 or later ([Adoptium](https://adoptium.net)), Python 3.9 or later, [Ollama](https://ollama.com), and an OpenAI API key. ModelFlow uses Maven Wrapper, so Maven doesn’t need to be installed. It reads a Git-ignored `.env` file from the repository root.
 
 1. From the repository root, install the Laya routing service dependencies.
+
+   macOS and Linux:
 
    ```bash
    python3 -m venv laya-service/venv
    ./laya-service/venv/bin/python -m pip install -r laya-service/requirements.txt
+   ```
+
+   Windows (PowerShell or Command Prompt):
+
+   ```bat
+   py -3 -m venv laya-service\venv
+   laya-service\venv\Scripts\python -m pip install -r laya-service\requirements.txt
    ```
 
 2. Add your API key to `.env`.
@@ -21,13 +39,28 @@ You’ll need Java 21 or later, Python 3 with `venv`, Ollama, and an OpenAI API 
    OPENAI_API_KEY=your-openai-api-key
    ```
 
-3. On macOS, start ModelFlow in the terminal.
+3. Start ModelFlow.
 
-   ```bash
-   ./ModelFlow.command
-   ```
+   | OS | Command |
+   | --- | --- |
+   | macOS | Double-click `ModelFlow.command`, or run `./ModelFlow.command` |
+   | Linux | `./ModelFlow.command` (or `bash ModelFlow.command`) |
+   | Windows | Double-click `ModelFlow.cmd`, or run `.\ModelFlow.cmd` |
 
    The launcher starts Ollama and Laya when needed, pulls the default Ollama model, and builds the application JAR. It stops the services it started when you exit.
+
+### Platform notes
+
+| Feature | macOS | Windows | Linux |
+| --- | --- | --- | --- |
+| Shell commands (`runCommand`) | zsh | cmd.exe | bash |
+| Deleted files | Trash | Recycle Bin | `~/.local/share/Trash` (restorable from the file manager) |
+| Clipboard tools and terminal copy | Built in | Built in (PowerShell) | Install `wl-clipboard` (Wayland), `xclip`, or `xsel` |
+| Desktop notifications and reminders | Built in | Built in (PowerShell) | `notify-send` (package `libnotify-bin` or `libnotify`). Without it, they show in the ModelFlow console. |
+| Read-aloud and dictation (`/speak`, `/listen`) | Built in | Built in | Needs a working sound device (PulseAudio, PipeWire, or ALSA) |
+| Opening files, links and apps | `open` | Default app association | `xdg-open` |
+
+Set `AGENT_TRASH_DIR` to use a different Trash folder, or set it to an empty value to allow permanent deletion with approval.
 
 ### Enable the browser companion
 
@@ -37,7 +70,7 @@ Start ModelFlow with the remote profile.
 SPRING_PROFILES_ACTIVE=remote ./ModelFlow.command
 ```
 
-Open [http://127.0.0.1:8765](http://127.0.0.1:8765) on the host and enter the four-digit PIN shown for 30 seconds in the interactive terminal. Run `/borwser-connect` to show the current PIN again, or `/borwser-connect refresh` to generate a new one. Each PIN works for one sign-in and allows up to five failed attempts.
+Open [http://127.0.0.1:8765](http://127.0.0.1:8765) on the host and enter the four-digit PIN shown for 30 seconds in the interactive terminal. Run `/browser-connect` to show the current PIN again, or `/browser-connect refresh` to generate a new one. Each PIN works for one sign-in and allows up to five failed attempts.
 
 To configure a backup token, generate one with `openssl rand -hex 32` and save the output as `MODELFLOW_REMOTE_TOKEN` in `.env`. The server listens on loopback by default. For access from a phone or another device, use a private HTTPS connection to the host. [Browser setup guide](browser-setup.md)
 
@@ -73,13 +106,14 @@ Requests in the same chat run in order. Select **Stop** in the browser or press 
 | `/privacy <message>`, `/privacy` | Exclude one exchange or the latest completed exchange from future context. |
 | `/diff` | Show the latest file changes in the current chat. |
 | `/usage`, `/usage all` | Show token usage for this chat or across saved chats. |
+| `/image <prompt>` | Generate a PNG and save it under `generated_image/` in the project root. |
 | `/team <task>` | Split a task across up to four read-only workers and combine their findings. |
-| `/listen`, `/speak` | Dictate a message or toggle read-aloud. Terminal playback uses macOS `afplay`. |
+| `/listen`, `/speak` | Dictate a message or toggle read-aloud. Works on every OS through Java’s built-in audio. |
 | `/help`, `/exit`, `/quit` | Show available commands or exit. |
 
 ### Tools and approvals
 
-ModelFlow can search and edit files, run commands, make HTTP requests, schedule reminders, and discover tools from configured Model Context Protocol (MCP) servers. Web search requires a Brave Search API key. File tools enforce configured roots and protect sensitive paths. Operations such as overwriting files, running shell commands, and sending HTTP requests require approval. Approved shell commands run with the host user’s permissions.
+ModelFlow can search and edit files, run commands, make HTTP requests, schedule reminders, and discover tools from configured Model Context Protocol (MCP) servers. Web search requires a Brave Search API key. After a search, `fetchWebPage` reads a result as plain text. It needs one approval per site and refuses local or private network addresses. `gitInfo` reads Git status, diffs, logs, branches and commits without approval. It runs with repository hooks and external diff programs turned off. File tools enforce configured roots and protect sensitive paths. Operations such as overwriting files, running shell commands, and sending HTTP requests require approval. Approved shell commands run with the host user’s permissions.
 
 ## Privacy and data
 
@@ -101,9 +135,11 @@ Set environment variables in the shell or in the project’s `.env` file.
 
 | Variable | Purpose |
 | --- | --- |
+| `OPENAI_IMAGE_MODEL` | OpenAI image model for `/image`. Defaults to `gpt-image-2.5-flare`. |
 | `OPENAI_API_KEY` | OpenAI client authentication. Required by the default configuration. |
 | `MODELFLOW_REMOTE_TOKEN` | Optional backup for browser sign-in and bearer token for direct API requests when the remote profile is enabled. |
 | `OPENAI_FAST_MODEL`, `OPENAI_MODEL` | Override the fast and strong cloud models. |
+| `AGENT_TRASH_DIR` | `auto` (default) uses the system Trash or Recycle Bin. A folder path uses that folder, and an empty value allows permanent deletion with approval. |
 | `AGENT_ALLOWED_ROOTS` | Comma-separated roots for file and system tools. Defaults to the host user’s home directory. |
 | `BRAVE_API_KEY` | Enable Brave web search. |
 | `MODELFLOW_MCP_ENABLED` | Enable discovery for configured MCP servers. |
@@ -149,7 +185,8 @@ Start Ollama with `ollama serve` if it is stopped, then run `ollama pull qwen3.5
 
 ```bash
 cd laya-service
-./venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8001
+./venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8001      # macOS and Linux
+venv\Scripts\python -m uvicorn app:app --host 127.0.0.1 --port 8001   # Windows
 ```
 
 Return to the repository root in the app terminal. Check the routing service and run the Java app.
@@ -161,6 +198,15 @@ curl -fsS http://127.0.0.1:8001/health
 
 To start the browser companion as well, run the Maven command with `SPRING_PROFILES_ACTIVE=remote`.
 
+### Publish a release
+
+1. Set `version` in [npm/package.json](npm/package.json) and commit.
+2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
+
+The [release workflow](.github/workflows/release.yml) builds and tests the app, attaches the JAR and its SHA-256 checksum to a GitHub release, publishes `modelflow-cli` to npm, and then installs it from npm on macOS, Windows, and Linux to check it. It needs an `NPM_TOKEN` repository secret.
+
+When run from the repository, `ModelFlow.command` and `ModelFlow.cmd` keep data in the project folder. The installed `modelflow` command uses `~/.modelflow`. `./mvnw spring-boot:run` also uses `~/.modelflow` unless you set `MODELFLOW_HOME`.
+
 ### Build and test
 
 ```bash
@@ -168,7 +214,7 @@ To start the browser companion as well, run the Maven command with `SPRING_PROFI
 ./mvnw -Dgroups='!integration' package
 ```
 
-The first command runs the suite without the live Laya evaluation. The second also builds `target/modelflow-0.0.1-SNAPSHOT.jar`. With Laya running, use `./mvnw test` to include the live routing tests. Run the calibration script to report local-versus-cloud and exact three-tier accuracy. [Laya evaluation script](laya-service/eval_routing.py)
+On Windows, use `mvnw.cmd` in place of `./mvnw`, and in PowerShell quote the whole option: `"-Dgroups=!integration"`. The first command runs the suite without the live Laya evaluation. The second also builds `target/modelflow-0.0.1-SNAPSHOT.jar`. With Laya running, use `./mvnw test` to include the live routing tests. Run the calibration script to report local-versus-cloud and exact three-tier accuracy. [Laya evaluation script](laya-service/eval_routing.py)
 
 ```bash
 ./laya-service/venv/bin/python laya-service/eval_routing.py

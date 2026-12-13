@@ -1,14 +1,7 @@
 package com.chatbot.tools;
 
-import java.awt.GraphicsEnvironment;
-import java.awt.Toolkit;
-import java.awt.datatransfer.DataFlavor;
-import java.awt.datatransfer.StringSelection;
 import java.lang.reflect.Type;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
-import java.util.List;
-import java.util.Locale;
 
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
@@ -20,14 +13,7 @@ import com.chatbot.cli.ConsoleInput;
 @Component
 public final class InteractionTools {
 
-	private static final Duration DESKTOP_TIMEOUT = Duration.ofSeconds(5);
 	private static final int MAX_CLIPBOARD_BYTES = 32 * 1024;
-	private static final boolean MAC = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
-	private static final String MAC_NOTIFICATION = """
-			on run argv
-			  display notification (item 1 of argv) with title "ModelFlow"
-			end run
-			""";
 
 	private final ActionConfirmer confirmer;
 	private final ConsoleInput console;
@@ -52,7 +38,8 @@ public final class InteractionTools {
 		return confirmer.confirm(question) ? "The user confirmed." : "The user did not confirm.";
 	}
 
-	@Tool(description = "Show an alert on the computer running ModelFlow. Uses macOS notifications when available.")
+	@Tool(description = "Show a desktop notification on the computer running ModelFlow (macOS, Windows, or Linux "
+			+ "with notify-send). Falls back to a message in the ModelFlow console.")
 	public String sendNotification(@ToolParam(description = "Notification message, up to 1,000 characters") String message) {
 		if (!validMessage(message)) {
 			return "ERROR: give a notification message of up to 1,000 characters.";
@@ -62,19 +49,13 @@ public final class InteractionTools {
 
 	String deliverNotification(String message) {
 		String text = message.replaceAll("[\\p{C}&&[^\\n\\t]]", "");
-		if (MAC) {
-			try {
-				var result = SystemTools.run(List.of("/usr/bin/osascript", "-e", MAC_NOTIFICATION, "--", text),
-						null, DESKTOP_TIMEOUT);
-				if (result.exitCode() == 0) {
-					return "Sent a macOS notification.";
-				}
-			} catch (InterruptedException exception) {
-				Thread.currentThread().interrupt();
-				return "ERROR: notification interrupted.";
-			} catch (java.io.IOException exception) {
-				// Fall back to the application console.
+		try {
+			if (HostPlatform.notify(text)) {
+				return "Sent a desktop notification.";
 			}
+		} catch (InterruptedException exception) {
+			Thread.currentThread().interrupt();
+			return "ERROR: notification interrupted.";
 		}
 		console.showNotification("ModelFlow notification: " + text);
 		return "Displayed the notification in the ModelFlow console.";
@@ -93,19 +74,12 @@ public final class InteractionTools {
 			if (!confirmer.confirm("Copy " + bytes.length + " bytes of text to the host clipboard?")) {
 				return "Cancelled by the user. The clipboard was not changed.";
 			}
-			if (MAC) {
-				var result = SystemTools.run(List.of("/usr/bin/pbcopy"), null, DESKTOP_TIMEOUT, bytes);
-				if (result.exitCode() != 0) {
-					return "ERROR: could not write to the macOS clipboard.";
-				}
-			} else {
-				Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(text), null);
-			}
+			HostPlatform.copyToClipboard(text);
 			return "Copied text to the host clipboard.";
 		} catch (InterruptedException exception) {
 			Thread.currentThread().interrupt();
 			return "ERROR: clipboard operation interrupted.";
-		} catch (Exception | java.awt.AWTError exception) {
+		} catch (Exception exception) {
 			return "ERROR: host clipboard unavailable: " + exception.getMessage();
 		}
 	}
@@ -117,26 +91,19 @@ public final class InteractionTools {
 			if (!confirmer.confirm("Share text from the host clipboard with the current model and session history?")) {
 				return "Cancelled by the user. The clipboard was not read.";
 			}
-			if (MAC) {
-				var result = SystemTools.run(List.of("/usr/bin/pbpaste", "-Prefer", "txt"), null, DESKTOP_TIMEOUT);
-				return result.exitCode() == 0 ? "Clipboard text:\n" + result.output()
-						: "ERROR: could not read the macOS clipboard.";
-			}
-			var clipboard = Toolkit.getDefaultToolkit().getSystemClipboard();
-			return clipboard.isDataFlavorAvailable(DataFlavor.stringFlavor)
-					? "Clipboard text:\n" + ToolText.truncate((String) clipboard.getData(DataFlavor.stringFlavor),
-							ToolText.MAX_OUTPUT_CHARS)
-					: "The clipboard has no text.";
+			String text = HostPlatform.pasteFromClipboard();
+			return text.isEmpty() ? "The clipboard has no text."
+					: "Clipboard text:\n" + ToolText.truncate(text, ToolText.MAX_OUTPUT_CHARS);
 		} catch (InterruptedException exception) {
 			Thread.currentThread().interrupt();
 			return "ERROR: clipboard operation interrupted.";
-		} catch (Exception | java.awt.AWTError exception) {
+		} catch (Exception exception) {
 			return "ERROR: host clipboard unavailable: " + exception.getMessage();
 		}
 	}
 
 	boolean clipboardAvailable() {
-		return MAC || !GraphicsEnvironment.isHeadless();
+		return HostPlatform.clipboardAvailable();
 	}
 
 	static boolean validMessage(String message) {

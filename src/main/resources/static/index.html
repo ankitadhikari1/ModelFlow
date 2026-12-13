@@ -26,6 +26,7 @@
           Approvals<span id="menu-approval-count" class="count" hidden></span>
         </button>
         <button id="menu-verification" class="quiet menu-item" type="button" aria-haspopup="dialog">Verify changes</button>
+        <button id="menu-images" class="quiet menu-item" type="button" aria-haspopup="dialog">Generated images</button>
         <button id="sign-out" class="quiet menu-item menu-sign-out" type="button">Sign out</button>
       </nav>
     </div>
@@ -59,7 +60,7 @@
     <form id="pair" class="pair-card">
       <img class="pair-mark" src="/icon-192.png" alt="" width="52" height="52">
       <h1>Connect to ModelFlow</h1>
-      <p id="pair-hint">Enter the four-digit PIN from Terminal. Run /borwser-connect to show it again.</p>
+      <p id="pair-hint">Enter the four-digit PIN from Terminal. Run /browser-connect to show it again.</p>
       <label id="pin-label" for="pin">Browser PIN</label>
       <input id="pin" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required
              autocomplete="one-time-code" aria-describedby="pair-hint">
@@ -84,6 +85,7 @@
         <ul id="session-list" class="session-list"></ul>
       </div>
       <div class="sidebar-footer">
+        <button id="sidebar-images" class="quiet sidebar-command" type="button" aria-haspopup="dialog">Generated images</button>
         <button id="show-commands" class="quiet sidebar-command" type="button" aria-haspopup="dialog">
           <kbd aria-hidden="true">/</kbd> Commands
         </button>
@@ -156,6 +158,7 @@
               <span id="thinking-hint" class="sr-only">Applies to local replies and may increase response time.</span>
             </div>
             <div class="composer-actions">
+              <button id="image-mode" class="settings-button" type="button" aria-pressed="false" disabled>Image</button>
               <button id="stop-run" class="quiet stop-run" type="button" aria-label="Stop generation" hidden>
                 <span class="stop-square" aria-hidden="true"></span><span id="stop-label">Stop</span>
               </button>
@@ -275,6 +278,16 @@
     </div>
     <div id="verification-result" class="verification-result"></div>
     <p class="verification-meta">Live integration tests are skipped in this check.</p>
+  </dialog>
+
+  <dialog id="image-gallery" class="command-dialog" aria-labelledby="image-gallery-title">
+    <div class="dialog-head">
+      <h2 id="image-gallery-title">Generated images</h2>
+      <form method="dialog"><button class="quiet" type="submit" autofocus>Close</button></form>
+    </div>
+    <button id="generate-image" class="primary" type="button">Generate image</button>
+    <p id="image-gallery-status" role="status" hidden></p>
+    <div id="generated-images" class="generated-images"></div>
   </dialog>
 
   <noscript><p class="no-script">Turn on JavaScript in Safari to use ModelFlow.</p></noscript>

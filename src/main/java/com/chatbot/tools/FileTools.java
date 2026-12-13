@@ -46,6 +46,7 @@ public class FileTools {
 	private static final int MAX_READ_BYTES = 200_000;
 	private static final int MAX_READ_CHARS = 12_000;
 	private static final int MAX_LIST_ENTRIES = 200;
+	private static final int MAX_LIST_DEPTH = 3;
 	private static final int MAX_RANGE_BYTES = 2_000_000;
 	private static final int MAX_RANGE_LINES = 150;
 	private static final int MAX_CODE_SEARCH_ENTRIES = 5_000;
@@ -55,18 +56,24 @@ public class FileTools {
 
 	/** Folders skipped while searching: huge, generated, or not where people keep their files. */
 	private static final List<String> SKIP_FOLDERS = List.of(
-			"node_modules", "target", "build", "venv", "__pycache__", "Library", "Applications");
+			"node_modules", "target", "build", "dist", "out", "coverage", "venv", "__pycache__", "Library", "Applications",
+			"AppData", "$RECYCLE.BIN", "System Volume Information");
 
 	private final PathGuard guard;
 	private final ActionConfirmer confirmer;
+	/** A Trash folder to move deleted files into; null with {@link #systemTrash} or for permanent deletion. */
 	private final Path trashDir;
+	/** Use the operating system's Trash or Recycle Bin. */
+	private final boolean systemTrash;
 
 	public FileTools(PathGuard guard, ActionConfirmer confirmer,
-			@Value("${agent.tools.trash-dir:${user.home}/.Trash}") String trashDir) {
+			@Value("${agent.tools.trash-dir:auto}") String trashDir) {
 		this.guard = guard;
 		this.confirmer = confirmer;
 		// A blank setting means "delete permanently" instead of moving to the Trash.
-		this.trashDir = ToolText.isBlank(trashDir) ? null : Path.of(trashDir);
+		// "auto" uses the OS Trash or Recycle Bin, a path uses that folder, and a blank value deletes permanently.
+		this.systemTrash = "auto".equalsIgnoreCase(trashDir == null ? "" : trashDir.strip());
+		this.trashDir = systemTrash || ToolText.isBlank(trashDir) ? null : Path.of(trashDir.strip());
 	}
 
 	@Tool(description = "Find files by name under a folder, including subfolders. Use this whenever the user asks "
@@ -150,27 +157,52 @@ public class FileTools {
 		}
 	}
 
-	@Tool(description = "List the files and subfolders directly inside a folder. Folders end with '/'.")
-	public String listFolder(@ToolParam(description = "Folder path, such as '~/Downloads'") String folder) {
+	@Tool(description = "List the files and subfolders inside a folder. Folders end with '/'. Use depth 2 or 3 to "
+			+ "see a project's structure in one call; hidden and generated folders are not expanded.")
+	public String listFolder(@ToolParam(description = "Folder path, such as '~/Downloads'") String folder,
+			@ToolParam(description = "How many levels to show, 1 to 3. Default 1.", required = false) Integer depth) {
 		try {
 			Path dir = guard.check(folder);
 			if (!Files.isDirectory(dir)) {
 				return "ERROR: not a folder: " + dir;
 			}
+			int levels = depth == null ? 1 : Math.clamp(depth, 1, MAX_LIST_DEPTH);
 			ToolText.announce("Explored", dir.toString());
-			try (Stream<Path> entries = Files.list(dir)) {
-				List<Path> sorted = entries.sorted().limit(MAX_LIST_ENTRIES + 1).toList();
-				StringBuilder result = new StringBuilder("Contents of " + dir + ":\n");
-				sorted.stream().limit(MAX_LIST_ENTRIES).forEach(p -> result.append(p.getFileName())
-						.append(Files.isDirectory(p) ? "/" : "").append('\n'));
-				if (sorted.size() > MAX_LIST_ENTRIES) {
-					result.append("...more entries not shown.\n");
-				}
-				return result.toString();
+			StringBuilder result = new StringBuilder("Contents of " + dir + ":\n");
+			int[] shown = { 0 };
+			boolean complete = listTree(dir, "", levels, result, shown);
+			if (!complete) {
+				result.append("...more entries not shown. List a subfolder for the rest.\n");
 			}
+			return result.toString();
 		} catch (Exception exception) {
 			return ToolText.error(exception);
 		}
+	}
+
+	/** Appends an indented tree. Returns false when the entry limit cut the listing short. */
+	private boolean listTree(Path dir, String indent, int levels, StringBuilder result, int[] shown) throws IOException {
+		List<Path> sorted;
+		try (Stream<Path> entries = Files.list(dir)) {
+			sorted = entries.sorted().limit(MAX_LIST_ENTRIES + 1L).toList();
+		}
+		for (Path entry : sorted) {
+			if (shown[0]++ >= MAX_LIST_ENTRIES) {
+				return false;
+			}
+			boolean folder = Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS);
+			result.append(indent).append(entry.getFileName()).append(folder ? "/" : "").append('\n');
+			if (folder && levels > 1 && !skipSearchFolder(entry)) {
+				try {
+					if (!listTree(entry, indent + "  ", levels - 1, result, shown)) {
+						return false;
+					}
+				} catch (IOException unreadable) {
+					result.append(indent).append("  (unreadable)\n");
+				}
+			}
+		}
+		return true;
 	}
 
 	@Tool(description = "Read unnumbered text from a file. Use before editFile to copy a unique exact snippet. "
@@ -193,9 +225,10 @@ public class FileTools {
 	@Tool(description = "Find a literal string or code identifier inside project files. Returns full paths, "
 			+ "line numbers and matching lines. Hidden folders and generated directories are skipped.")
 	public String searchCode(
-			@ToolParam(description = "Literal text or identifier to find (case-sensitive)") String query,
+			@ToolParam(description = "Literal text or identifier to find") String query,
 			@ToolParam(description = "Project folder to search recursively") String folder,
-			@ToolParam(description = "Optional file name glob such as *.java", required = false) String fileGlob) {
+			@ToolParam(description = "Optional file name glob such as *.java", required = false) String fileGlob,
+			@ToolParam(description = "Match regardless of letter case. Default false.", required = false) Boolean ignoreCase) {
 		if (ToolText.isBlank(query) || query.length() > 256 || query.indexOf('\n') >= 0 || query.indexOf('\r') >= 0) {
 			return "ERROR: give a single-line search string of 1 to 256 characters.";
 		}
@@ -206,6 +239,7 @@ public class FileTools {
 			}
 			PathMatcher matcher = ToolText.isBlank(fileGlob) ? null
 					: FileSystems.getDefault().getPathMatcher("glob:" + fileGlob);
+			boolean anyCase = Boolean.TRUE.equals(ignoreCase);
 			ToolText.announce("Searched code", start.toString());
 			StringBuilder matches = new StringBuilder();
 			var search = new SimpleFileVisitor<Path>() {
@@ -238,7 +272,7 @@ public class FileTools {
 						skipped |= !skipSearchFolder(file);
 					}
 					if (!attrs.isRegularFile() || file.getFileName().toString().startsWith(".")
-							|| PathGuard.PROTECTED_NAMES.contains(file.getFileName().toString())
+							|| PathGuard.isProtected(file.getFileName().toString())
 							|| (matcher != null && !matcher.matches(file.getFileName()))) {
 						return FileVisitResult.CONTINUE;
 					}
@@ -263,7 +297,7 @@ public class FileTools {
 							var iterator = lines.iterator();
 							for (int number = 1; iterator.hasNext(); number++) {
 								String line = iterator.next();
-								int offset = line.indexOf(query);
+								int offset = anyCase ? indexOfIgnoreCase(line, query) : line.indexOf(query);
 								if (offset >= 0) {
 									int from = Math.max(0, offset - 60);
 									int to = Math.min(line.length(), Math.max(from + 240, offset + query.length()));
@@ -406,11 +440,11 @@ public class FileTools {
 		}
 	}
 
-	@Tool(description = "Create a new text file with the given content. Creates missing folders too. "
-			+ "If the file already exists the user is asked to approve overwriting it.")
+	@Tool(description = "Write a whole text file: creates it (and missing folders) or rewrites an existing file. "
+			+ "Overwriting needs user approval. For small changes to an existing file prefer editFile or appendToFile.")
 	public String createFile(
-			@ToolParam(description = "Path of the file to create, such as '~/Desktop/todo.txt'") String path,
-			@ToolParam(description = "Text to write into the file") String content) {
+			@ToolParam(description = "Path of the file, such as '~/Desktop/todo.txt'") String path,
+			@ToolParam(description = "Complete file contents. An empty string creates or clears the file.") String content) {
 		try {
 			if (content == null) return "ERROR: supply the file contents (an empty string creates an empty file).";
 			Path file = guard.check(path);
@@ -425,7 +459,7 @@ public class FileTools {
 
 	@Tool(description = "Replace one unique snippet in an existing text file, or insert next to it by including "
 			+ "the original snippet in newText. Copy oldText from readTextFile. For the end of a file use appendToFile. "
-			+ "For a whole-file rewrite use replaceFile.")
+			+ "For a whole-file rewrite use createFile.")
 	public String editFile(
 			@ToolParam(description = "Path of the file to edit") String path,
 			@ToolParam(description = "Exact existing text to replace, including spaces and line breaks") String oldText,
@@ -444,7 +478,7 @@ public class FileTools {
 			int start = text.indexOf(anchor);
 			if (start < 0) {
 				return "ERROR: oldText was not found in " + file
-						+ ". Copy a smaller unique snippet from readTextFile, or use appendToFile or replaceFile if appropriate.";
+						+ ". Copy a smaller unique snippet from readTextFile, or use appendToFile or createFile if appropriate.";
 			}
 			if (text.indexOf(anchor, start + 1) >= 0) {
 				return "ERROR: oldText appears more than once in " + file + ". Include more surrounding text.";
@@ -482,10 +516,8 @@ public class FileTools {
 		}
 	}
 
-	@Tool(description = "Write complete text file contents. Creates a missing file and parent folders. "
-			+ "The app requests overwrite approval. Use this for whole-file rewrites.")
-	public String replaceFile(@ToolParam(description = "Path to the text file") String path,
-			@ToolParam(description = "Complete new file contents. An empty string clears the file.") String content) {
+	/** Whole-file rewrite behind {@link #createFile}. Not a separate model tool: one write tool is enough. */
+	public String replaceFile(String path, String content) {
 		try {
 			if (content == null) {
 				return "ERROR: supply the complete new file contents.";
@@ -560,15 +592,15 @@ public class FileTools {
 		return text.replace("\r\n", "\n").replace('\r', '\n').replace("\n", ending);
 	}
 
-	@Tool(description = "Delete a file after user approval. Uses Trash when configured, or explicitly asks "
-			+ "for permanent deletion when Trash is disabled. Folders cannot be deleted with this tool.")
+	@Tool(description = "Delete a file after user approval. It goes to the Trash (recoverable) when one is "
+			+ "configured, otherwise the user is asked to approve permanent deletion. Folders are not deleted.")
 	public String deleteFile(@ToolParam(description = "Path of the file to delete") String path) {
-		return deleteFile(path, trashDir);
+		return deleteFile(path, false);
 	}
 
-	@Tool(description = "Permanently delete a file after explicit user approval, bypassing the Trash.")
-	public String permanentlyDeleteFile(@ToolParam(description = "Path of the file to permanently delete") String path) {
-		return deleteFile(path, null);
+	/** Bypasses the Trash. Kept for code and tests; deliberately not offered to the model. */
+	public String permanentlyDeleteFile(String path) {
+		return deleteFile(path, true);
 	}
 
 	@Tool(description = "Permanently delete an empty folder after explicit user approval.")
@@ -594,21 +626,27 @@ public class FileTools {
 		}
 	}
 
-	private String deleteFile(String path, Path trashDir) {
+	private String deleteFile(String path, boolean permanent) {
 		try {
 			Path file = guard.check(path);
 			requireRegularFile(file);
-			if (trashDir != null && !Files.isDirectory(trashDir)) {
+			boolean toSystemTrash = !permanent && systemTrash;
+			boolean toFolder = !permanent && trashDir != null;
+			if (toFolder && !Files.isDirectory(trashDir)) {
 				return "ERROR: the configured Trash directory is unavailable: " + trashDir;
 			}
-			String action = trashDir == null ? "Permanently delete " : "Delete (move to Trash) ";
+			if (toSystemTrash && !HostPlatform.systemTrashAvailable()) {
+				return "ERROR: this system has no Trash. Set agent.tools.trash-dir to a folder, or to an empty "
+						+ "value to allow permanent deletion with approval.";
+			}
+			String action = toSystemTrash || toFolder ? "Delete (move to Trash) " : "Permanently delete ";
 			if (!confirmer.confirm(action + file + "?")) {
 				return "Cancelled by the user. " + file + " was not deleted.";
 			}
 			String before = FileChanges.readForDiff(file);
-			if (trashDir != null) {
-				Path target = uniqueName(trashDir, file.getFileName().toString());
-				Files.move(file, target);
+			if (toSystemTrash || toFolder) {
+				String target = toFolder ? HostPlatform.moveToFolder(file, trashDir).toString()
+						: HostPlatform.moveToSystemTrash(file);
 				if (!FileChanges.record(file, Kind.DELETED, before, "")) {
 					ToolText.announce("Moved to Trash", file.toString());
 				}
@@ -633,6 +671,16 @@ public class FileTools {
 		}
 	}
 
+	/** Case-insensitive indexOf that keeps offsets valid for the original line. */
+	static int indexOfIgnoreCase(String line, String query) {
+		for (int i = 0, last = line.length() - query.length(); i <= last; i++) {
+			if (line.regionMatches(true, i, query, 0, query.length())) {
+				return i;
+			}
+		}
+		return -1;
+	}
+
 	private static boolean looksBinary(byte[] bytes) {
 		int checked = Math.min(bytes.length, 8_000);
 		for (int i = 0; i < checked; i++) {
@@ -645,7 +693,7 @@ public class FileTools {
 
 	private static boolean skipSearchFolder(Path dir) {
 		String name = dir.getFileName().toString();
-		return name.startsWith(".") || SKIP_FOLDERS.contains(name) || PathGuard.PROTECTED_NAMES.contains(name);
+		return name.startsWith(".") || SKIP_FOLDERS.contains(name) || PathGuard.isProtected(name);
 	}
 
 	private static byte[] readBytes(Path file, int limit) throws IOException {
@@ -654,15 +702,4 @@ public class FileTools {
 		}
 	}
 
-	/** "report.pdf" becomes "report 2.pdf" if that name is already taken in the folder. */
-	private static Path uniqueName(Path dir, String name) {
-		Path candidate = dir.resolve(name);
-		int dot = name.lastIndexOf('.');
-		String base = dot > 0 ? name.substring(0, dot) : name;
-		String extension = dot > 0 ? name.substring(dot) : "";
-		for (int i = 2; Files.exists(candidate); i++) {
-			candidate = dir.resolve(base + " " + i + extension);
-		}
-		return candidate;
-	}
 }

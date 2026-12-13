@@ -1,7 +1,8 @@
 #!/bin/bash
-# ModelFlow launcher.
+# ModelFlow launcher for macOS and Linux (Windows: use ModelFlow.cmd).
 # Starts Ollama and the Laya service if they are not running, builds the Spring Boot app,
 # and runs the chat in this Terminal window. Services we started are stopped when you exit.
+# On macOS double-click it in Finder; on Linux run: ./ModelFlow.command (or bash ModelFlow.command)
 #
 # Options (environment variables):
 #   NO_COLOR=1         plain output, no colours or animation
@@ -12,9 +13,11 @@
 if [ -n "${CHATBOT_HOME:-}" ]; then
   PROJECT="$CHATBOT_HOME"
 else
-  SCRIPT_PATH="$(/bin/realpath "${BASH_SOURCE[0]}")" || exit 1
-  PROJECT="${SCRIPT_PATH%/*}"
+  PROJECT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)" || exit 1
 fi
+# Running from the repository keeps chats, memory and .env in the project folder (the installed
+# `modelflow` command uses ~/.modelflow instead).
+export MODELFLOW_HOME="${MODELFLOW_HOME:-$PROJECT}"
 LAYA_PORT=8001
 MODEL="qwen3.5:4b"
 LOG_DIR="$PROJECT/logs"
@@ -238,7 +241,7 @@ if curl -s -m 2 "$OLLAMA_URL" >/dev/null 2>&1; then
 else
   if [ ! -x "$OLLAMA_BIN" ]; then
     step_fail "Ollama" "not installed"
-    hint "Get it from https://ollama.com"
+    hint "Get it from https://ollama.com (Linux: curl -fsSL https://ollama.com/install.sh | sh)"
     pause_and_exit
   fi
   t0=$SECONDS
@@ -272,15 +275,14 @@ LAYA_HEALTH="http://localhost:$LAYA_PORT/health"
 if curl -s -m 2 "$LAYA_HEALTH" 2>/dev/null | grep -q '"UP"'; then
   step_ok "Laya" "routing service · already running"
 else
-  if [ ! -f "$PROJECT/laya-service/venv/bin/activate" ]; then
+  if [ ! -x "$PROJECT/laya-service/venv/bin/python" ]; then
     step_fail "Laya" "virtual environment not found"
-    hint "$PROJECT/laya-service/venv"
+    hint "Create it: python3 -m venv laya-service/venv && laya-service/venv/bin/python -m pip install -r laya-service/requirements.txt"
     pause_and_exit
   fi
   t0=$SECONDS
-  # Activate the virtual environment, then run uvicorn. The subshell keeps the activation
-  # out of this script; exec replaces it so $! is the uvicorn process itself.
-  (cd "$PROJECT/laya-service" && source venv/bin/activate && exec uvicorn app:app --host 127.0.0.1 --port "$LAYA_PORT") \
+  # Run uvicorn with the venv's Python. exec replaces the subshell so $! is the uvicorn process itself.
+  (cd "$PROJECT/laya-service" && exec ./venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port "$LAYA_PORT") \
     > "$LOG_DIR/laya.log" 2>&1 &
   STARTED_LAYA_PID=$!
   if wait_for "$LAYA_HEALTH" "Laya" "starting routing service" 60 "$STARTED_LAYA_PID"; then
@@ -301,7 +303,7 @@ fi
 JAVA_BIN="${JAVA_HOME:+$JAVA_HOME/bin/}java"
 if ! command -v "$JAVA_BIN" >/dev/null 2>&1; then
   step_fail "ModelFlow" "Java not found"
-  hint "Install a JDK and try again."
+  hint "Install JDK 21 or later (https://adoptium.net) and try again."
   pause_and_exit
 fi
 
@@ -331,7 +333,8 @@ fi
 # Keep each running JVM on its own archive, even if another launcher rebuilds the main JAR.
 RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/modelflow-run.XXXXXXXX")" || pause_and_exit
 RUN_JAR="$RUN_DIR/${JAR##*/}"
-if ! cp -- "$JAR" "$RUN_JAR" || ! unzip -tq "$RUN_JAR" >/dev/null 2>&1; then
+if ! cp -- "$JAR" "$RUN_JAR" || [ ! -s "$RUN_JAR" ] \
+    || { command -v unzip >/dev/null 2>&1 && ! unzip -tq "$RUN_JAR" >/dev/null 2>&1; }; then
   step_fail "ModelFlow" "could not prepare the application JAR"
   hint "Rebuild the application with FORCE_BUILD=1"
   pause_and_exit

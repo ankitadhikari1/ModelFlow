@@ -21,7 +21,13 @@ import org.springframework.stereotype.Component;
 public class PathGuard {
 
 	/** Folders that are never touched, even inside an allowed root. */
-	static final Set<String> PROTECTED_NAMES = Set.of(".ssh", ".gnupg", ".aws", "Keychains");
+	static final Set<String> PROTECTED_NAMES = Set.of(".ssh", ".gnupg", ".aws", "Keychains", ".azure", ".kube",
+			".docker", ".password-store", ".netrc", ".pgpass", ".git-credentials", "Credentials", "Protect");
+
+	/** Case-insensitive, because macOS and Windows file systems are. */
+	static boolean isProtected(String name) {
+		return PROTECTED_NAMES.stream().anyMatch(name::equalsIgnoreCase);
+	}
 
 	private final String home = System.getProperty("user.home");
 	private final List<Path> roots;
@@ -47,7 +53,7 @@ public class PathGuard {
 		for (Path root : roots) {
 			if (real.startsWith(root)) {
 				for (Path part : root.relativize(real)) {
-					if (PROTECTED_NAMES.contains(part.toString())) {
+					if (isProtected(part.toString())) {
 						throw new IllegalArgumentException("Access to " + real + " is blocked (protected folder).");
 					}
 				}
@@ -60,8 +66,10 @@ public class PathGuard {
 	/** Expands "~" and makes the path absolute. Does not check permissions. */
 	Path resolve(String input) {
 		String s = input.trim();
-		if (s.equals("~") || s.startsWith("~/")) {
-			s = home + s.substring(1);
+		if (s.equals("~")) {
+			s = home;
+		} else if (s.startsWith("~/") || s.startsWith("~\\")) {
+			s = Path.of(home, s.substring(2)).toString();
 		}
 		Path p = Path.of(s);
 		return (p.isAbsolute() ? p : Path.of(home).resolve(p)).toAbsolutePath().normalize();

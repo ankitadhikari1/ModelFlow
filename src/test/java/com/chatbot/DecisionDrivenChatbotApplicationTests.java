@@ -2,6 +2,7 @@ package com.chatbot;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -21,10 +22,13 @@ class DecisionDrivenChatbotApplicationTests {
 
 	@Test
 	void newToolsAreRegistered(@Autowired ToolCatalog catalog) {
-		for (String name : List.of("permanentlyDeleteFile", "deleteFolder", "startProcess", "stopProcess",
+		for (String name : List.of("fetchWebPage", "gitInfo", "openUrl", "deleteFolder", "startProcess", "stopProcess",
 				"sendRequest", "downloadFile", "promptUser", "confirmWithUser", "sendNotification",
 				"copyToClipboard", "pasteFromClipboard", "scheduleTask")) {
 			assertNotNull(catalog.find(name, false), name);
+		}
+		for (String removed : List.of("replaceFile", "permanentlyDeleteFile")) {
+			assertNull(catalog.find(removed, false), removed);
 		}
 		var prompt = catalog.find("promptUser", false).callback();
 		assertTrue(prompt.getToolMetadata().returnDirect());

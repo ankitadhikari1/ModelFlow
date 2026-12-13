@@ -1,21 +1,28 @@
 # ModelFlow browser setup
 
-Your Mac hosts ModelFlow and opens the terminal chat. The terminal and website share one active conversation. You can start a chat, reopen a saved conversation, send messages, and respond to approval requests from either device.
+Your computer (macOS, Windows, or Linux) hosts ModelFlow and opens the terminal chat. The terminal and website share one active conversation. You can start a chat, reopen a saved conversation, send messages, and respond to approval requests from either device.
 
 ## 1. Start the terminal chat and website together
 
-If the browser-only instance is running from an earlier setup, stop it in its launch window first. Remove `CHATBOT_CLI_ENABLED=false` if you saved that setting. Open Terminal on the Mac, run the following commands, and leave the window open.
+If the browser-only instance is running from an earlier setup, stop it in its launch window first. Remove `CHATBOT_CLI_ENABLED=false` if you saved that setting. Open a terminal on the host, run the following commands from the project folder, and leave the window open.
+
+macOS and Linux:
 
 ```bash
-cd ~/Desktop/DecisionDrivenChatbot
 SPRING_PROFILES_ACTIVE=remote ./ModelFlow.command
 ```
 
-On the same Mac, open `http://127.0.0.1:8765`, enter the four digits shown next to **Browser PIN** in Terminal, and select **Connect**. The display hides after 30 seconds. Run `/borwser-connect` to show the current PIN for another 30 seconds. Run `/borwser-connect refresh` to generate a new PIN, including after a successful sign-in or five failed attempts.
+Windows (PowerShell):
+
+```powershell
+$env:SPRING_PROFILES_ACTIVE = "remote"; .\ModelFlow.cmd
+```
+
+On the same computer, open `http://127.0.0.1:8765`, enter the four digits shown next to **Browser PIN** in Terminal, and select **Connect**. The display hides after 30 seconds. Run `/browser-connect` to show the current PIN for another 30 seconds. Run `/browser-connect refresh` to generate a new PIN, including after a successful sign-in or five failed attempts.
 
 ## 2. Configure a backup token (optional)
 
-If `MODELFLOW_REMOTE_TOKEN` is already set in `.env`, choose **Use access token instead** and enter that token. To set one up, run `openssl rand -hex 32`, save the output as `MODELFLOW_REMOTE_TOKEN` in `.env`, and restart ModelFlow.
+If `MODELFLOW_REMOTE_TOKEN` is already set in `.env`, choose **Use access token instead** and enter that token. To set one up, run `openssl rand -hex 32` (on Windows PowerShell: `$b = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); -join ($b | % { $_.ToString('x2') })`), save the output as `MODELFLOW_REMOTE_TOKEN` in `.env`, and restart ModelFlow.
 
 ## 3. Open the website from your phone (optional)
 
@@ -56,3 +63,12 @@ Send this prompt in the **phone browser**, using the full file path printed on t
 3. Send a follow-up from the Mac terminal. Confirm that the message and reply appear on your phone as the reply streams.
 4. Start a new chat on your phone and watch the terminal switch. Use `/history` and `/resume <id>` in the terminal to reopen the test chat, then confirm that the browser switches back.
 5. If you plan to connect away from home, repeat the browser test with Wi-Fi turned off on your phone and Tailscale connected over cellular.
+
+
+## Generate and download images
+
+Choose **Image** in the composer, enter a prompt, and send it. You can also use `/image <prompt>`. ModelFlow saves the prompt and the image in the chat. Use **Download PNG** under the image to save a copy to your device.
+
+Open **Generated images** from the sidebar or workspace menu to view and download images from all chats.
+
+The gallery also shows images made with `/image <prompt>` in the terminal. Both interfaces save PNGs in `generated_image/` at the project root and use the existing OpenAI API key.

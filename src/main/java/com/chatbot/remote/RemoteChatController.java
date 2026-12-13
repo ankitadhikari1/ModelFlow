@@ -111,6 +111,7 @@ public class RemoteChatController {
 			case "/resume" -> resume(command.argument());
 			case "/delete" -> confirmDeletion(request.sessionId(), command.argument());
 			case "/history" -> new CommandResult(CommandAction.HISTORY, null, null, chat.listSessions());
+			case "/image" -> startImage(request.sessionId(), command.argument());
 			case "/team" -> startTeam(request.sessionId(), command.argument(), request.localThinking());
 			case "/private", "/public" -> privacyMode(request.sessionId(), "/private".equals(command.name()));
 			case "/privacy" -> privacy(request.sessionId(), command.argument(), request.localThinking());
@@ -128,6 +129,18 @@ public class RemoteChatController {
 			case "/exit", "/quit" -> new CommandResult(CommandAction.EXIT);
 			default -> throw new IllegalStateException("Missing action for " + command.name());
 		};
+	}
+
+	private CommandResult startImage(UUID sessionId, String prompt) throws IOException {
+		if (sessionId == null) {
+			return CommandResult.error("Open a chat before using /image.");
+		}
+		try {
+			chat.submitImage(sessionId, prompt);
+			return new CommandResult(CommandAction.RUN);
+		} catch (IllegalArgumentException | IllegalStateException failure) {
+			return CommandResult.error(failure.getMessage());
+		}
 	}
 
 	private CommandResult privacyMode(UUID sessionId, boolean enabled) throws IOException {

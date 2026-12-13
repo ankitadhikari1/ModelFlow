@@ -97,7 +97,7 @@ class RemoteChatControllerTest {
 		command(harness, previous, "/auto");
 		assertNull(harness.chat.getForcedModel());
 		command(harness, previous, "/unknown some words").andExpect(jsonPath("$.action").value("ERROR"));
-		command(harness, previous, "/borwser-connect refresh").andExpect(jsonPath("$.action").value("ERROR"));
+		command(harness, previous, "/browser-connect refresh").andExpect(jsonPath("$.action").value("ERROR"));
 		command(harness, previous, "/local extra").andExpect(jsonPath("$.action").value("ERROR"));
 		command(harness, previous, "/usage all").andExpect(jsonPath("$.action").value("USAGE_ALL"));
 		command(harness, previous, "/history").andExpect(jsonPath("$.sessions[0].id").value(previous));
@@ -380,7 +380,8 @@ class RemoteChatControllerTest {
 		JsonNode pending = awaitApproval(harness.http);
 		Predicate<Boolean> consoleAnswer = harness.console.answer.get(5, TimeUnit.SECONDS);
 		assertEquals(session, pending.path("sessionId").asText());
-		assertTrue(pending.path("action").asText().contains(harness.file.toString()));
+		// The app shows the resolved path; Windows runners give temp folders as 8.3 short names (RUNNER~1).
+		assertTrue(pending.path("action").asText().contains(harness.file.toRealPath().toString()));
 		harness.http.perform(auth(get("/api/runs/{id}", pending.path("runId").asText())))
 				.andExpect(jsonPath("$.status").value("WAITING_FOR_APPROVAL"))
 				.andExpect(jsonPath("$.fileChanges").isEmpty());
@@ -476,7 +477,7 @@ class RemoteChatControllerTest {
 				if (message.startsWith("Overwrite")) {
 					if (!(prompt.getInstructions().getLast() instanceof ToolResponseMessage result)) {
 						toolCalls.incrementAndGet();
-						return toolCall("replace", "replaceFile", arguments);
+						return toolCall("replace", "createFile", arguments);
 					}
 					reply = result.getResponses().getFirst().responseData();
 				}

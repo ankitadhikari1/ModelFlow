@@ -27,6 +27,9 @@ public class ModelWarmUp {
 	@Value("${chatbot.warmup.enabled:true}")
 	private boolean warmupEnabled = true;
 
+	@Value("${laya.enabled:true}")
+	private boolean layaEnabled = true;
+
 	public ModelWarmUp(LayaDecisionClient laya, ChatService chatService) {
 		this.laya = laya;
 		this.chatService = chatService;
@@ -40,7 +43,9 @@ public class ModelWarmUp {
 		CompletableFuture.runAsync(() -> {
 			long start = System.currentTimeMillis();
 			try {
-				laya.decide("hello");
+				if (layaEnabled) {
+					laya.decide("hello");
+				}
 			} catch (Exception exception) {
 				log.debug("Laya warm-up skipped: {}", exception.toString());
 			}

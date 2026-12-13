@@ -1,8 +1,21 @@
+# Per-user data folder: settings (.env), chat history, memory, images and logs.
+# The installed `modelflow` command uses ~/.modelflow. The repository launchers set MODELFLOW_HOME to the project.
+modelflow:
+  home: ${MODELFLOW_HOME:${user.home}/.modelflow}
+
+chatbot:
+  history:
+    directory: ${modelflow.home}/history/sessions
+  reminders:
+    directory: ${modelflow.home}/history/reminders
+  images:
+    directory: ${modelflow.home}/generated_image
+
 spring:
   application:
     name: ModelFlow
   config:
-    import: "optional:file:./.env[.properties]"
+    import: "optional:file:${MODELFLOW_HOME:${user.home}/.modelflow}/.env[.properties]"
   devtools:
     restart:
       # A restart would re-run the terminal loop and reprint the UI.
@@ -28,6 +41,11 @@ spring:
         options:
           model: ${OPENAI_MODEL:gpt-4.1}
           temperature: 0.7
+
+      image:
+        timeout: 4m
+        max-retries: 0
+        model: ${OPENAI_IMAGE_MODEL:gpt-image-2.5-flare}
 
     ollama:
       base-url: http://localhost:11434
@@ -57,6 +75,8 @@ agent:
   # Maximum time between model stream updates, including after a tool returns.
   model-response-timeout: 2m
   local:
+    # Set MODELFLOW_LOCAL_ENABLED=false when Ollama is not installed: automatic routing then uses the fast cloud model.
+    enabled: ${MODELFLOW_LOCAL_ENABLED:true}
     # Show the local model's reasoning. Much slower: it can add many seconds before the answer.
     thinking: false
   cloud:
@@ -64,14 +84,15 @@ agent:
     fast-model: ${OPENAI_FAST_MODEL:gpt-4.1-mini}
   memory:
     # Compact markdown file included in local chat prompts as long-term memory.
-    file: memory/memory.md
+    file: ${modelflow.home}/memory/memory.md
   tools:
     # Folders the file and system tools may touch (comma-separated; "~" = home).
     # Paths outside these folders are refused. Protected folders such as ~/.ssh are always refused.
     allowed-roots: ${AGENT_ALLOWED_ROOTS:${user.home}}
-    # Where deleted files go. An unavailable Trash prevents deletion.
-    # Set to an empty value to offer permanent deletion with explicit approval.
-    trash-dir: ${user.home}/.Trash
+    # Where deleted files go. "auto" uses the system Trash: ~/.Trash on macOS, the Recycle Bin on Windows,
+    # and the freedesktop Trash (~/.local/share/Trash) on Linux. A folder path uses that folder instead.
+    # An empty value offers permanent deletion with explicit approval.
+    trash-dir: ${AGENT_TRASH_DIR:auto}
   web:
     # Brave Search API key (https://brave.com/search/api/). Leave empty to disable webSearch.
     brave-api-key: ${BRAVE_API_KEY:}
@@ -89,7 +110,9 @@ voice:
   auto-speak: false
 
 laya:
-  base-url: http://localhost:8001
+  # Set MODELFLOW_ROUTER_ENABLED=false when the Laya service is not installed: routing then uses built-in rules.
+  enabled: ${MODELFLOW_ROUTER_ENABLED:true}
+  base-url: ${MODELFLOW_ROUTER_URL:http://localhost:8001}
   # Route to CLOUD_FAST when P(CLOUD) >= cloud-probability-threshold, and CLOUD_STRONG when >= cloud-strong-probability-threshold.
   # Calibrated against 36-prompt eval: simple/local prompts score 0.26-0.40,
   # moderate cloud prompts 0.41-0.55, and hard/deep prompts 0.56+.
@@ -104,4 +127,4 @@ laya:
     sticky-followup-max-chars: 100
     cloud-circuit-failure-threshold: 2
     cloud-circuit-cooldown-seconds: 60
-    telemetry-file: logs/routing.jsonl
+    telemetry-file: ${modelflow.home}/logs/routing.jsonl
