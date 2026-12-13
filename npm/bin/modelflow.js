@@ -15,6 +15,7 @@ const config = require('../lib/config');
 const runtime = require('../lib/runtime');
 const download = require('../lib/download');
 const ui = require('../lib/ui');
+const models = require('../lib/models');
 
 const HELP = `
 ${ui.bold('ModelFlow')} ${ui.dim(`v${paths.version}`)} — terminal AI assistant with local and cloud models
@@ -22,7 +23,9 @@ ${ui.bold('ModelFlow')} ${ui.dim(`v${paths.version}`)} — terminal AI assistant
 ${ui.bold('Usage')}
   modelflow                 Start chatting (runs setup the first time)
   modelflow --browser       Also start the browser companion at http://127.0.0.1:8765
-  modelflow setup           Set your API keys and optional local model / smart router
+  modelflow setup           Set API keys (OpenAI and/or Anthropic), models, local model and router
+  modelflow models          Choose the model for each slot from each provider's latest list
+  modelflow models list     Show every model your keys can use
   modelflow config          Show settings
   modelflow config set KEY VALUE
   modelflow config unset KEY
@@ -44,6 +47,9 @@ async function main(argv) {
       return start(['--browser']);
     case 'setup':
       return setup();
+    case 'models':
+    case 'model':
+      return modelsCommand(rest);
     case 'config':
       return configCommand(rest);
     case 'doctor':
@@ -72,23 +78,22 @@ async function main(argv) {
 
 async function setup() {
   if (!process.stdin.isTTY) {
-    console.error('Run `modelflow setup` in an interactive terminal, or use `modelflow config set OPENAI_API_KEY <key>`.');
+    console.error('Run `modelflow setup` in an interactive terminal, or use `modelflow config set OPENAI_API_KEY <key>`'
+      + ' (or ANTHROPIC_API_KEY).');
     return 1;
   }
   const values = config.read();
   console.log(`\n  ${ui.bold('ModelFlow setup')}  ${ui.dim(`settings are saved in ${config.envFile}`)}\n`);
 
-  const current = values.OPENAI_API_KEY;
-  const prompt = current ? `  OpenAI API key ${ui.dim(`[${config.mask(current)}, Enter to keep]`)}: `
-    : `  OpenAI API key ${ui.dim('(https://platform.openai.com/api-keys)')}: `;
-  const key = await ui.askSecret(prompt);
-  if (key) values.OPENAI_API_KEY = key;
-  if (!values.OPENAI_API_KEY) {
-    ui.fail('Setup', 'an OpenAI API key is required');
+  console.log(`  ${ui.dim('Add a key for OpenAI, Anthropic, or both. Press Enter to skip one or keep the saved key.')}\n`);
+  await askKey(values, 'OPENAI_API_KEY', 'OpenAI API key', 'https://platform.openai.com/api-keys', /^sk-/);
+  await askKey(values, 'ANTHROPIC_API_KEY', 'Anthropic API key', 'https://console.anthropic.com/settings/keys', /^sk-ant-/);
+  if (!values.OPENAI_API_KEY && !values.ANTHROPIC_API_KEY) {
+    ui.fail('Setup', 'add at least one API key (OpenAI or Anthropic)');
     return 1;
   }
-  if (!/^sk-[A-Za-z0-9_\-]{20,}$/.test(values.OPENAI_API_KEY)) {
-    ui.warn('Key', 'this does not look like an OpenAI key (they start with "sk-"). Saved anyway.');
+  if (!values.OPENAI_API_KEY) {
+    ui.hint('Without an OpenAI key, /image and voice are unavailable; chat uses Claude models.');
   }
 
   const brave = await ui.askSecret(`  Brave Search API key for web search ${ui.dim(values.BRAVE_API_KEY
@@ -96,13 +101,14 @@ async function setup() {
   if (brave) values.BRAVE_API_KEY = brave;
 
   const hasOllama = Boolean(runtime.ollamaPath());
-  console.log(`\n  ${ui.dim('A local model runs private, free requests on this computer with Ollama (about 3 GB).')}`);
+  console.log(`\n  ${ui.dim('A local model answers simple requests privately and for free on this computer, using Ollama.')}`);
   if (!hasOllama) console.log(`  ${ui.dim('Ollama is not installed. Get it from https://ollama.com, then run `modelflow setup` again.')}`);
-  values.MODELFLOW_LOCAL_ENABLED = String(hasOllama
-    && await ui.confirm('  Use the local Ollama model?', values.MODELFLOW_LOCAL_ENABLED !== 'false'));
-  if (values.MODELFLOW_LOCAL_ENABLED === 'true' && !(await pullLocalModel())) {
-    values.MODELFLOW_LOCAL_ENABLED = 'false';
-  }
+  const localWanted = hasOllama
+    && await ui.confirm('  Use a local model?', values.MODELFLOW_LOCAL_ENABLED !== 'false');
+  values.MODELFLOW_LOCAL_ENABLED = String(localWanted);
+
+  console.log(`\n  ${ui.bold('Models')} ${ui.dim('— ModelFlow sends each message to the strong, fast or local slot. Change these anytime with `modelflow models` or /model in the chat.')}`);
+  await models.chooseModels(values, { localWanted });
 
   console.log(`\n  ${ui.dim('The smart router picks local or cloud per message. It needs Python 3.9+ and about 1 GB.')}`);
   if (runtime.routerInstalled()) {
@@ -128,30 +134,64 @@ async function setup() {
   return 0;
 }
 
-/** Downloads the local model once, so the first local reply does not fail. */
-async function pullLocalModel() {
-  const ollama = await runtime.startOllama();
-  if (!ollama.running) {
-    ui.warn('Ollama', `${ollama.reason}: skipping the local model`);
-    return false;
-  }
-  try {
-    const list = spawnSync(runtime.ollamaPath() || 'ollama', ['list'], { encoding: 'utf8' });
-    if ((list.stdout || '').includes(runtime.LOCAL_MODEL)) {
-      ui.ok('Model', `${runtime.LOCAL_MODEL} ready`);
-      return true;
+async function askKey(values, name, label, url, shape) {
+  const current = values[name];
+  const prompt = current ? `  ${label} ${ui.dim(`[${config.mask(current)}, Enter to keep]`)}: `
+    : `  ${label} ${ui.dim(`(${url}, Enter to skip)`)}: `;
+  const key = await ui.askSecret(prompt);
+  if (!key) return;
+  values[name] = key;
+  if (!shape.test(key)) ui.warn('Key', `this does not look like an ${label.replace(' API key', '')} key. Saved anyway.`);
+}
+
+/** `modelflow models` picks a model per slot; `modelflow models list [all]` shows what the keys can use. */
+async function modelsCommand([action, flag]) {
+  const values = config.read();
+  const keyed = Object.keys(models.PROVIDERS).filter((p) => values[models.PROVIDERS[p].key] || process.env[models.PROVIDERS[p].key]);
+  if (action === 'list') {
+    for (const provider of keyed) {
+      console.log(`\n  ${ui.bold(models.PROVIDERS[provider].name)}`);
+      try {
+        for (const m of await models.listCloud(provider, values[models.PROVIDERS[provider].key] || process.env[models.PROVIDERS[provider].key], flag === 'all')) {
+          console.log(`    ${m.model}${m.detail ? ui.dim(`  ${m.detail}`) : ''}`);
+        }
+      } catch (error) {
+        ui.warn(models.PROVIDERS[provider].name, error.message);
+      }
     }
-    console.log(`  ${ui.dim(`Downloading ${runtime.LOCAL_MODEL}…`)}`);
-    const pull = spawnSync(runtime.ollamaPath() || 'ollama', ['pull', runtime.LOCAL_MODEL], { stdio: 'inherit' });
-    if (pull.status === 0) {
-      ui.ok('Model', `${runtime.LOCAL_MODEL} downloaded`);
-      return true;
+    console.log(`\n  ${ui.bold('Ollama')} ${ui.dim('(downloaded)')}`);
+    try {
+      const local = await models.listLocal();
+      if (!local.length) console.log(`    ${ui.dim('none yet')}`);
+      for (const m of local) console.log(`    ${m.model}${ui.dim(`  ${m.detail}`)}`);
+    } catch (error) {
+      console.log(`    ${ui.dim(`Ollama ${error.message}`)}`);
     }
-    ui.warn('Model', `could not download ${runtime.LOCAL_MODEL}; using cloud models only`);
-    return false;
-  } finally {
-    if (ollama.child) ollama.child.kill();
+    console.log('');
+    return 0;
   }
+  if (action) return usage('modelflow models [list [all]]');
+  if (!process.stdin.isTTY) {
+    console.error('Run `modelflow models` in an interactive terminal, or use `modelflow config set MODELFLOW_STRONG_MODEL anthropic:<model>`.');
+    return 1;
+  }
+  if (!keyed.length) {
+    ui.fail('Models', 'no API key yet. Run: modelflow setup');
+    return 1;
+  }
+  for (const provider of keyed) values[models.PROVIDERS[provider].key] ||= process.env[models.PROVIDERS[provider].key];
+  const localWanted = Boolean(runtime.ollamaPath()) && values.MODELFLOW_LOCAL_ENABLED !== 'false'
+    && await ui.confirm('  Choose the local model too?', true);
+  await models.chooseModels(values, { localWanted });
+  // Keys from the environment were only borrowed for listing; save only what the file already had.
+  const saved = config.read();
+  for (const slot of Object.values(models.SLOTS)) if (values[slot.key]) saved[slot.key] = values[slot.key];
+  if (localWanted) saved.MODELFLOW_LOCAL_ENABLED = values.MODELFLOW_LOCAL_ENABLED;
+  config.write(saved);
+  console.log('');
+  ui.ok('Saved', 'new models apply the next time you start modelflow (or use /model in a running chat)');
+  console.log('');
+  return 0;
 }
 
 function configCommand([action, key, ...valueParts]) {
@@ -160,6 +200,7 @@ function configCommand([action, key, ...valueParts]) {
     console.log(`\n  ${ui.bold('Settings')} ${ui.dim(config.envFile)}\n`);
     for (const [name, meta] of Object.entries(config.KNOWN_KEYS)) {
       const value = values[name];
+      if (meta.legacy && value === undefined) continue;
       const shown = value === undefined ? ui.dim('(not set)') : meta.secret ? config.mask(value) : value;
       console.log(`  ${name.padEnd(26)} ${shown}  ${ui.dim(meta.about)}`);
     }
@@ -181,7 +222,23 @@ function configCommand([action, key, ...valueParts]) {
       console.error(`Unknown setting ${key}. Known settings:\n  ${Object.keys(config.KNOWN_KEYS).join('\n  ')}`);
       return 1;
     }
-    config.set(key, action === 'set' ? valueParts.join(' ') : undefined);
+    const value = valueParts.join(' ');
+    if (action === 'set' && (key === 'MODELFLOW_STRONG_MODEL' || key === 'MODELFLOW_FAST_MODEL')) {
+      const choice = models.parseChoice(value);
+      if (!choice || choice.provider === 'ollama') {
+        console.error(`Write ${key} as openai:<model> or anthropic:<model>, for example anthropic:claude-sonnet-5-5.`);
+        return 1;
+      }
+      config.set(key, models.idOf(choice));
+      ui.ok('Saved', `${key}=${models.idOf(choice)}`);
+      return 0;
+    }
+    if (action === 'set' && key === 'MODELFLOW_LOCAL_MODEL') {
+      config.set(key, `ollama:${value.replace(/^ollama:/, '')}`);
+      ui.ok('Saved', `${key}=ollama:${value.replace(/^ollama:/, '')}`);
+      return 0;
+    }
+    config.set(key, action === 'set' ? value : undefined);
     ui.ok(action === 'set' ? 'Saved' : 'Removed', key);
     return 0;
   }
@@ -200,8 +257,19 @@ async function doctor() {
   let problems = 0;
   const values = config.read();
 
-  if (values.OPENAI_API_KEY || process.env.OPENAI_API_KEY) ui.ok('API key', config.mask(values.OPENAI_API_KEY || process.env.OPENAI_API_KEY));
-  else { ui.fail('API key', 'not set'); ui.hint('Run: modelflow setup'); problems++; }
+  const openAiKey = values.OPENAI_API_KEY || process.env.OPENAI_API_KEY;
+  const anthropicKey = values.ANTHROPIC_API_KEY || process.env.ANTHROPIC_API_KEY;
+  if (!openAiKey && !anthropicKey) { ui.fail('API key', 'not set'); ui.hint('Run: modelflow setup'); problems++; }
+  if (openAiKey) ui.ok('OpenAI', `key ${config.mask(openAiKey)}`);
+  if (anthropicKey) ui.ok('Anthropic', `key ${config.mask(anthropicKey)}`);
+  for (const [slot, meta] of Object.entries(models.SLOTS)) {
+    const choice = models.parseChoice(values[meta.key]);
+    if (choice?.provider && choice.provider !== 'ollama' && !(choice.provider === 'openai' ? openAiKey : anthropicKey)) {
+      ui.fail(slot, `${choice.model} needs an API key for ${models.PROVIDERS[choice.provider].name}`); problems++;
+    } else {
+      ui.ok(slot, choice ? choice.model : ui.dim('default'));
+    }
+  }
 
   const java = runtime.findJava();
   if (java) ui.ok('Java', `${java.version} · ${java.java}`);
@@ -236,8 +304,9 @@ async function doctor() {
 async function start(flags) {
   console.log(`\n  ${ui.bold(ui.cyan('ModelFlow'))} ${ui.dim(`v${paths.version}`)}\n`);
   let values = config.read();
-  if (!values.OPENAI_API_KEY && !process.env.OPENAI_API_KEY) {
-    ui.warn('Setup', 'no OpenAI API key yet');
+  const hasKey = values.OPENAI_API_KEY || process.env.OPENAI_API_KEY || values.ANTHROPIC_API_KEY || process.env.ANTHROPIC_API_KEY;
+  if (!hasKey) {
+    ui.warn('Setup', 'no API key yet');
     if ((await setup()) !== 0) return 1;
     values = config.read();
   }

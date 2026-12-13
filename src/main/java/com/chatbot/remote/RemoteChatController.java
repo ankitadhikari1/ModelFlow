@@ -43,19 +43,31 @@ public class RemoteChatController {
 
 	private final ChatService chat;
 	private final ApprovalService approvals;
-	private final Map<ModelType, String> models;
+	private final java.util.function.Supplier<Map<ModelType, String>> models;
 	private final boolean localThinking;
 	private final Sinks.One<Boolean> workspaceShutdown = Sinks.one();
 
-	public RemoteChatController(ChatService chat, ApprovalService approvals,
-			@Value("${spring.ai.ollama.chat.options.model}") String localModel,
-			@Value("${agent.cloud.fast-model:gpt-4.1-mini}") String fastModel,
-			@Value("${spring.ai.openai.chat.options.model}") String strongModel,
+	@org.springframework.beans.factory.annotation.Autowired
+	public RemoteChatController(ChatService chat, ApprovalService approvals, com.chatbot.models.ModelSelection selection,
 			@Value("${agent.local.thinking:false}") boolean localThinking) {
+		this(chat, approvals, () -> {
+			var names = new java.util.EnumMap<ModelType, String>(ModelType.class);
+			selection.all().forEach((slot, choice) -> names.put(slot, choice.model()));
+			return Map.copyOf(names);
+		}, localThinking);
+	}
+
+	RemoteChatController(ChatService chat, ApprovalService approvals, String localModel, String fastModel,
+			String strongModel, boolean localThinking) {
+		this(chat, approvals, () -> Map.of(ModelType.LOCAL, localModel, ModelType.CLOUD_FAST, fastModel,
+				ModelType.CLOUD_STRONG, strongModel), localThinking);
+	}
+
+	private RemoteChatController(ChatService chat, ApprovalService approvals,
+			java.util.function.Supplier<Map<ModelType, String>> models, boolean localThinking) {
 		this.chat = chat;
 		this.approvals = approvals;
-		this.models = Map.of(ModelType.LOCAL, localModel, ModelType.CLOUD_FAST, fastModel,
-				ModelType.CLOUD_STRONG, strongModel);
+		this.models = models;
 		this.localThinking = localThinking;
 	}
 
@@ -64,7 +76,7 @@ public class RemoteChatController {
 			@RequestParam(defaultValue = "-1") int knownTurns) {
 		ChatService.Workspace snapshot = chat.workspace(knownSession, knownTurns);
 		return new Workspace(snapshot.id(), snapshot.turns(), snapshot.runs().stream().map(this::withApprovalStatus).toList(),
-				snapshot.model(), approvals.pending(), models, localThinking);
+				snapshot.model(), approvals.pending(), models.get(), localThinking);
 	}
 
 	@PutMapping("/workspace/model")
@@ -102,7 +114,7 @@ public class RemoteChatController {
 			return CommandResult.error(error);
 		}
 		return switch (command.name()) {
-			case SlashCommand.BROWSER_CONNECT -> CommandResult.error("Run this command in the host terminal.");
+			case SlashCommand.BROWSER_CONNECT, "/model", "/models" -> CommandResult.error("Run this command in the host terminal.");
 			case "/local", "/fast", "/cloud", "/auto" -> {
 				chat.setForcedModel(command.routingOverride());
 				yield new CommandResult(CommandAction.MESSAGE, command.routingMessage(), null, null);

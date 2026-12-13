@@ -7,17 +7,22 @@ const { envFile, home } = require('./paths');
 
 /** Settings users may change with `modelflow config set`. Anything else is refused to catch typos. */
 const KNOWN_KEYS = {
-  OPENAI_API_KEY: { secret: true, about: 'OpenAI API key (required)' },
+  OPENAI_API_KEY: { secret: true, about: 'OpenAI API key (OpenAI models, images and voice)' },
+  ANTHROPIC_API_KEY: { secret: true, about: 'Anthropic API key (Claude models)' },
   BRAVE_API_KEY: { secret: true, about: 'Brave Search API key, enables web search' },
-  OPENAI_MODEL: { about: 'Strong cloud model, default gpt-4.1' },
-  OPENAI_FAST_MODEL: { about: 'Fast cloud model, default gpt-4.1-mini' },
-  OPENAI_IMAGE_MODEL: { about: 'Image model for /image' },
+  MODELFLOW_STRONG_MODEL: { about: 'Strong slot, e.g. anthropic:claude-sonnet-5-5 (modelflow models)' },
+  MODELFLOW_FAST_MODEL: { about: 'Fast slot, e.g. openai:gpt-4.1-mini' },
+  MODELFLOW_LOCAL_MODEL: { about: 'Local slot, any Ollama model, e.g. ollama:llama3.2:3b' },
+  OPENAI_IMAGE_MODEL: { about: 'Image model for /image (OpenAI)' },
   MODELFLOW_LOCAL_ENABLED: { about: 'true to use a local Ollama model' },
   MODELFLOW_ROUTER_ENABLED: { about: 'true to use the Laya smart router' },
   MODELFLOW_REMOTE_TOKEN: { secret: true, about: 'Backup token for the browser companion' },
   AGENT_ALLOWED_ROOTS: { about: 'Folders the file tools may use (comma-separated)' },
   AGENT_TRASH_DIR: { about: 'auto, a folder, or empty for permanent deletion' },
   MODELFLOW_MCP_ENABLED: { about: 'true to discover configured MCP servers' },
+  // Older names, still honoured when the MODELFLOW_*_MODEL settings are not set.
+  OPENAI_MODEL: { legacy: true, about: 'Legacy: strong OpenAI model' },
+  OPENAI_FAST_MODEL: { legacy: true, about: 'Legacy: fast OpenAI model' },
 };
 
 /** Reads ~/.modelflow/.env (Java properties syntax: KEY=value, # comments). */

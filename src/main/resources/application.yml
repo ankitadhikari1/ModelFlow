@@ -35,22 +35,28 @@ spring:
         # The catalog builds callbacks for each connection independently.
         toolcallback:
           enabled: false
+    # Keys come from ~/.modelflow/.env (`modelflow setup`). "not-set" lets the app start with either provider alone.
     openai:
-      api-key: ${OPENAI_API_KEY}
+      api-key: ${OPENAI_API_KEY:not-set}
       chat:
         options:
+          # Default for the strong slot when MODELFLOW_STRONG_MODEL is not set. No temperature here:
+          # reasoning models (o-series, gpt-5) reject it; ModelClients sets it for models that accept it.
           model: ${OPENAI_MODEL:gpt-4.1}
-          temperature: 0.7
 
       image:
         timeout: 4m
         max-retries: 0
         model: ${OPENAI_IMAGE_MODEL:gpt-image-2.5-flare}
 
+    anthropic:
+      api-key: ${ANTHROPIC_API_KEY:not-set}
+
     ollama:
-      base-url: http://localhost:11434
+      base-url: ${OLLAMA_HOST_URL:http://localhost:11434}
       chat:
         options:
+          # Default for the local slot when MODELFLOW_LOCAL_MODEL is not set.
           model: qwen3.5:4b
           temperature: 0.7
           # Ollama unloads idle models after 5 minutes; reloading costs seconds on the next message.
@@ -79,8 +85,14 @@ agent:
     enabled: ${MODELFLOW_LOCAL_ENABLED:true}
     # Show the local model's reasoning. Much slower: it can add many seconds before the answer.
     thinking: false
+  # Model for each routing slot as provider:model, e.g. anthropic:claude-sonnet-5-5, openai:gpt-4.1-mini or
+  # ollama:llama3.2:3b. Change them with `modelflow models` or /model in the chat. Empty means the default.
+  models:
+    local: ${MODELFLOW_LOCAL_MODEL:}
+    fast: ${MODELFLOW_FAST_MODEL:}
+    strong: ${MODELFLOW_STRONG_MODEL:}
   cloud:
-    # Fast cloud tier for web research, moderate coding, and tool-heavy tasks; strong tier uses spring.ai.openai.chat.options.model.
+    # Legacy: fast slot default when MODELFLOW_FAST_MODEL is not set for web research, moderate coding, and tool-heavy tasks; strong tier uses spring.ai.openai.chat.options.model.
     fast-model: ${OPENAI_FAST_MODEL:gpt-4.1-mini}
   memory:
     # Compact markdown file included in local chat prompts as long-term memory.

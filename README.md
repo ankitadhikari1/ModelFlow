@@ -1,6 +1,6 @@
 # ModelFlow
 
-ModelFlow is a desktop AI assistant for the terminal and browser. It routes requests between a local Ollama model and two OpenAI tiers, with one conversation history shared across models. The browser companion connects to the same running application, so you can continue a chat or respond to a tool approval from either interface.
+ModelFlow is a desktop AI assistant for the terminal and browser. It routes each request to one of three model slots (a local Ollama model, a fast cloud model, and a strong cloud model), with one conversation history shared across models. You choose the model in each slot from OpenAI, Anthropic (Claude), or any Ollama model, and can change it at any time. The browser companion connects to the same running application, so you can continue a chat or respond to a tool approval from either interface.
 
 [Install](#install) · [Quick start](#quick-start-from-source) · [Using ModelFlow](#using-modelflow) · [Privacy and data](#privacy-and-data) · [Configuration](#configuration) · [Development](#development)
 
@@ -11,7 +11,7 @@ npm install -g modelflow-cli
 modelflow
 ```
 
-The first run asks for your OpenAI API key and downloads everything else it needs, including Java if you don't have it. Settings and chats live in `~/.modelflow`. Run `modelflow setup` to change keys or enable the local model, and `modelflow doctor` to check your setup. [CLI details](npm/README.md)
+The first run asks for an OpenAI and/or Anthropic API key, lets you pick models from each provider's current list, and downloads everything else it needs, including Java if you don't have it. Settings and chats live in `~/.modelflow`; you never need to edit project files. Run `modelflow setup` to change keys, `modelflow models` to change models, and `modelflow doctor` to check your setup. [CLI details](npm/README.md)
 
 ## Quick start (from source)
 
@@ -87,11 +87,25 @@ Requests in the same chat run in order. Select **Stop** in the browser or press 
 
 ### Model routing
 
-| Tier | Default model | Command |
-| --- | --- | --- |
-| Local | Ollama `qwen3.5:4b` | `/local` |
-| Fast cloud | OpenAI `gpt-4.1-mini` | `/fast` |
-| Strong cloud | OpenAI `gpt-4.1` | `/cloud` |
+| Slot | Default model | Pin with | Can use |
+| --- | --- | --- | --- |
+| Local | Ollama `qwen3.5:4b` | `/local` | Any [Ollama model](https://ollama.com/library) |
+| Fast | OpenAI `gpt-4.1-mini` | `/fast` | Any OpenAI or Anthropic chat model |
+| Strong | OpenAI `gpt-4.1` | `/cloud` | Any OpenAI or Anthropic chat model |
+
+With only an Anthropic key, the fast and strong defaults are `claude-haiku-5-5` and `claude-sonnet-5-5`.
+
+### Choosing models
+
+Choices are saved in `.env` as `provider:model` and apply from the next message, with no restart.
+
+| Where | How |
+| --- | --- |
+| In the chat | `/model` shows each slot. `/models` lists what your keys can use, newest first (`/models all` adds dated versions). Pick with `/model strong 3` or by name: `/model fast anthropic:claude-haiku-5-5`, `/model local llama3.2:3b`. A local model that isn't downloaded yet is pulled from Ollama first. |
+| Before starting | `modelflow models` walks through each slot with numbered lists. `modelflow models list` prints everything your keys can use. |
+| Directly | `modelflow config set MODELFLOW_STRONG_MODEL anthropic:claude-opus-5-5` (also `MODELFLOW_FAST_MODEL`, `MODELFLOW_LOCAL_MODEL`). |
+
+ModelFlow's tools need a model that supports tool calling. If you pick a local model without it (for example `gemma3`), ModelFlow warns you and that model answers without tools: it can chat but can't read files, search, or run commands. `/team` then runs on the fast model.
 
 `/auto` restores automatic routing. ModelFlow applies routing rules first and consults Laya when classification is needed. It can retry eligible requests on another tier before a reply starts streaming or a state-changing tool starts. Pinning to `/local` disables automatic cloud fallback.
 
@@ -109,6 +123,7 @@ Requests in the same chat run in order. Select **Stop** in the browser or press 
 | `/image <prompt>` | Generate a PNG and save it under `generated_image/` in the project root. |
 | `/team <task>` | Split a task across up to four read-only workers and combine their findings. |
 | `/listen`, `/speak` | Dictate a message or toggle read-aloud. Works on every OS through Java’s built-in audio. |
+| `/model`, `/models` | Show or change the model in each slot (see [Choosing models](#choosing-models)). Terminal only. |
 | `/help`, `/exit`, `/quit` | Show available commands or exit. |
 
 ### Tools and approvals
@@ -124,7 +139,7 @@ ModelFlow can search and edit files, run commands, make HTTP requests, schedule 
 | Local archive | Completed turns and associated file changes in `history/sessions/`, long-term memory in `memory/memory.md`, reminders in `history/reminders/`, and routing telemetry in `logs/routing.jsonl`. |
 | Ollama | The current local request, eligible session history, and saved long-term memory. |
 | Laya | The current request and a recent excerpt of eligible session history when automatic routing calls for classification. |
-| OpenAI | The current request, eligible session history, and any tool results used in a cloud reply. Voice transcription also sends microphone audio, and terminal read-aloud sends reply text. |
+| OpenAI or Anthropic | Whichever provider runs the selected fast or strong model receives the current request, eligible session history, and any tool results used in its reply. Voice transcription (OpenAI) also sends microphone audio, and terminal read-aloud sends reply text. |
 | Connected services | Search queries to Brave Search and the inputs required by approved HTTP and MCP calls. |
 
 Browser read-aloud uses the browser’s speech synthesis. Long-term memory is stored separately from the session archive and is included in Ollama prompts.
@@ -136,9 +151,11 @@ Set environment variables in the shell or in the project’s `.env` file.
 | Variable | Purpose |
 | --- | --- |
 | `OPENAI_IMAGE_MODEL` | OpenAI image model for `/image`. Defaults to `gpt-image-2.5-flare`. |
-| `OPENAI_API_KEY` | OpenAI client authentication. Required by the default configuration. |
+| `OPENAI_API_KEY` | OpenAI models, plus `/image`, voice input and read-aloud. Set this, `ANTHROPIC_API_KEY`, or both. |
+| `ANTHROPIC_API_KEY` | Anthropic (Claude) models. |
+| `MODELFLOW_STRONG_MODEL`, `MODELFLOW_FAST_MODEL`, `MODELFLOW_LOCAL_MODEL` | Model for each slot as `provider:model`, for example `anthropic:claude-sonnet-5-5` or `ollama:llama3.2:3b`. Usually set with `/model` or `modelflow models`. |
 | `MODELFLOW_REMOTE_TOKEN` | Optional backup for browser sign-in and bearer token for direct API requests when the remote profile is enabled. |
-| `OPENAI_FAST_MODEL`, `OPENAI_MODEL` | Override the fast and strong cloud models. |
+| `OPENAI_FAST_MODEL`, `OPENAI_MODEL` | Older names for the fast and strong OpenAI models, used when the `MODELFLOW_*_MODEL` settings are not set. |
 | `AGENT_TRASH_DIR` | `auto` (default) uses the system Trash or Recycle Bin. A folder path uses that folder, and an empty value allows permanent deletion with approval. |
 | `AGENT_ALLOWED_ROOTS` | Comma-separated roots for file and system tools. Defaults to the host user’s home directory. |
 | `BRAVE_API_KEY` | Enable Brave web search. |

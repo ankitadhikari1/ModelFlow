@@ -45,6 +45,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import com.chatbot.router.ModelRouter;
+import com.chatbot.models.ModelClients;
+import com.chatbot.models.ModelSelection;
 import com.chatbot.router.ModelType;
 import com.chatbot.router.TurnModelRequest;
 import com.chatbot.service.ChatRun.Status;
@@ -86,8 +88,58 @@ public class ChatService {
 	}
 
 	@Value("${agent.local.enabled:true}")
-	void setLocalEnabled(boolean localEnabled) {
+	public void setLocalEnabled(boolean localEnabled) {
 		this.localEnabled = localEnabled;
+		changed();
+	}
+
+	/** Absent in unit tests that build ChatService by hand; the local model then comes from Ollama's defaults. */
+	private ModelSelection models;
+
+	@Autowired(required = false)
+	void setModelSelection(ModelSelection models) {
+		this.models = models;
+	}
+
+	private com.chatbot.models.ModelDirectory modelDirectory;
+	/** Whether each local model can call tools, asked of Ollama once per model. */
+	private final ConcurrentHashMap<String, Boolean> localToolSupport = new ConcurrentHashMap<>();
+
+	@Autowired(required = false)
+	void setModelDirectory(com.chatbot.models.ModelDirectory modelDirectory) {
+		this.modelDirectory = modelDirectory;
+	}
+
+	/**
+	 * False only when the selected local model is known to lack tool calling (Ollama rejects tools for such
+	 * models). Unknown capability, cloud models and hand-built test services keep tools.
+	 */
+	boolean toolsAvailable(ModelType model) {
+		if (model != ModelType.LOCAL || models == null || modelDirectory == null) {
+			return true;
+		}
+		String name = models.get(ModelType.LOCAL).model();
+		return localToolSupport.computeIfAbsent(name, local -> {
+			try {
+				return !Boolean.FALSE.equals(modelDirectory.supportsTools(local));
+			} catch (java.io.IOException exception) {
+				return true;
+			} catch (InterruptedException exception) {
+				Thread.currentThread().interrupt();
+				return true;
+			}
+		});
+	}
+
+	/** Model name currently selected for {@code slot}, or null when unknown. */
+	public String modelName(ModelType slot) {
+		return models == null ? null : models.get(slot).model();
+	}
+
+	private OllamaChatOptions.Builder localOptions(boolean thinking) {
+		return models == null
+				? (thinking ? OllamaChatOptions.builder().enableThinking() : OllamaChatOptions.builder().disableThinking())
+				: ModelClients.localOptions(models.get(ModelType.LOCAL).model(), thinking);
 	}
 
 	public boolean localEnabled() {
@@ -417,6 +469,10 @@ public class ChatService {
 				selectedModel = ModelType.CLOUD_FAST;
 			}
 		}
+		// Subagents work through tools, so /team cannot run on a local model without them.
+		if (onProgress != null && !task.isEmpty() && selectedModel == ModelType.LOCAL && !toolsAvailable(ModelType.LOCAL)) {
+			selectedModel = ModelType.CLOUD_FAST;
+		}
 
 		control.checkCancelled();
 		// Tell the caller which model answers before any tokens are streamed.
@@ -551,6 +607,15 @@ public class ChatService {
 
 		control.checkCancelled();
 		String system = systemPrompt(model);
+		boolean tools = toolsAvailable(model);
+		if (!tools) {
+			system += """
+
+					This model cannot use tools: you cannot read or change files, search the web, or run commands.
+					Answer from your own knowledge. When a request needs those abilities, say so and suggest the
+					user send it with /fast or /cloud.
+					""";
+		}
 		var toolSelection = new ProgressiveTools(toolCatalog, entry -> true, true, control, message);
 		if (!findings.isEmpty()) {
 			system += """
@@ -568,11 +633,12 @@ public class ChatService {
 				.system(system)
 				.messages(history)
 				.user(message)
-				.advisors(toolSelection,
-						new ModelRoundAdvisor(modelResponseTimeout));
+				.advisors(new ModelRoundAdvisor(modelResponseTimeout));
+		if (tools) {
+			prompt.advisors(toolSelection);
+		}
 		if (model == ModelType.LOCAL && control.localThinking() != null) {
-			prompt.options(control.localThinking() ? OllamaChatOptions.builder().enableThinking()
-					: OllamaChatOptions.builder().disableThinking());
+			prompt.options(localOptions(control.localThinking()));
 		}
 		Flux<ChatResponse> chunks = prompt.stream().chatResponse();
 
@@ -1000,12 +1066,15 @@ public class ChatService {
 		if (!localEnabled) {
 			return;
 		}
-		localClient.prompt()
+		var warmUp = localClient.prompt()
 				.system(systemPrompt(ModelType.LOCAL))
-				.user("hi")
-				.toolCallbacks(new ProgressiveTools(toolCatalog, entry -> true, true, new ChatControl()).startingCallbacks())
+				.user("hi");
+		if (toolsAvailable(ModelType.LOCAL)) {
+			warmUp.toolCallbacks(new ProgressiveTools(toolCatalog, entry -> true, true, new ChatControl()).startingCallbacks());
+		}
+		warmUp
 				.advisors(AdvisorParams.toolCallingAdvisorAutoRegister(false))
-				.options(OllamaChatOptions.builder().numPredict(1))
+				.options(localOptions(false).numPredict(1))
 				.call()
 				.content();
 	}
