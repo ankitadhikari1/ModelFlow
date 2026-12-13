@@ -1,42 +1,32 @@
 package com.chatbot.config;
 
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.ollama.OllamaChatModel;
-import org.springframework.ai.ollama.api.OllamaChatOptions;
-import org.springframework.ai.openai.OpenAiChatModel;
-import org.springframework.ai.openai.OpenAiChatOptions;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+import com.chatbot.models.ModelClients;
+import com.chatbot.models.SwitchingChatClient;
+import com.chatbot.router.ModelType;
+
+/**
+ * One chat client per routing slot. Each forwards to the provider and model the user selected for that slot
+ * ({@link com.chatbot.models.ModelSelection}), so /model changes take effect on the next message.
+ */
 @Configuration
 public class AIConfiguration {
 
 	@Bean("localChatClient")
-	public ChatClient localChatClient(OllamaChatModel model,
-			@Value("${agent.local.thinking:false}") boolean thinking) {
-
-		// Qwen's thinking phase can run for hundreds of tokens (minutes on a laptop) before the answer
-		// starts. Off by default; set agent.local.thinking=true to see the reasoning again.
-		OllamaChatOptions.Builder options = thinking
-				? OllamaChatOptions.builder().enableThinking()
-				: OllamaChatOptions.builder().disableThinking();
-
-		return ChatClient.builder(model).defaultOptions(options).build();
+	public ChatClient localChatClient(ModelClients clients) {
+		return new SwitchingChatClient(() -> clients.client(ModelType.LOCAL));
 	}
 
 	@Bean("cloudFastChatClient")
-	public ChatClient cloudFastChatClient(OpenAiChatModel model,
-			@Value("${agent.cloud.fast-model:gpt-4.1-mini}") String fastModel) {
-
-		return ChatClient.builder(model)
-				.defaultOptions(OpenAiChatOptions.builder().model(fastModel))
-				.build();
+	public ChatClient cloudFastChatClient(ModelClients clients) {
+		return new SwitchingChatClient(() -> clients.client(ModelType.CLOUD_FAST));
 	}
 
 	@Bean("cloudStrongChatClient")
-	public ChatClient cloudStrongChatClient(OpenAiChatModel model) {
-
-		return ChatClient.create(model);
+	public ChatClient cloudStrongChatClient(ModelClients clients) {
+		return new SwitchingChatClient(() -> clients.client(ModelType.CLOUD_STRONG));
 	}
 }

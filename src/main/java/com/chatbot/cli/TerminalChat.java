@@ -34,6 +34,10 @@ import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
 
 import com.chatbot.remote.CompanionPin;
+import com.chatbot.models.ModelChoice;
+import com.chatbot.models.ModelDirectory;
+import com.chatbot.models.ModelSelection;
+import com.chatbot.models.Provider;
 import com.chatbot.router.ModelType;
 import com.chatbot.service.ChatControl;
 import com.chatbot.service.ChatRun;
@@ -119,6 +123,17 @@ public class TerminalChat implements CommandLineRunner {
 	@Autowired(required = false)
 	void setCompanionPin(CompanionPin companionPin) {
 		this.companionPin = companionPin;
+	}
+
+	private ModelSelection modelSelection;
+	private ModelDirectory modelDirectory;
+	/** Numbered rows from the last /models listing, so /model fast 3 can refer to them. */
+	private List<ModelChoice> listedModels = List.of();
+
+	@Autowired(required = false)
+	void setModels(ModelSelection modelSelection, ModelDirectory modelDirectory) {
+		this.modelSelection = modelSelection;
+		this.modelDirectory = modelDirectory;
 	}
 
 	TerminalChat(ChatService chatService, ConsoleInput console, MicrophoneRecorder microphone,
@@ -583,6 +598,14 @@ public class TerminalChat implements CommandLineRunner {
 				printUserMessage(spoken);
 				respond(null, spoken, false, new ChatControl());
 			}
+			return true;
+
+		case "/models":
+			listModels(argument);
+			return true;
+
+		case "/model":
+			changeModel(argument);
 			return true;
 
 		case "/local", "/fast", "/cloud", "/auto":
@@ -1561,11 +1584,219 @@ public class TerminalChat implements CommandLineRunner {
 	}
 
 	private String modelLabel(ModelType model) {
-		return switch (model) {
+		String slot = switch (model) {
 			case LOCAL -> "local model";
 			case CLOUD_FAST -> "fast cloud model";
 			case CLOUD_STRONG -> "cloud model";
 		};
+		String name = chatService == null ? null : chatService.modelName(model);
+		return name == null ? slot : name + dim + " (" + ModelSelection.slotName(model) + ")" + reset;
+	}
+
+	// ------------------------------------------------------------------
+	// Model selection: /models and /model
+	// ------------------------------------------------------------------
+
+	private boolean modelsAvailable() {
+		if (modelSelection == null || modelDirectory == null) {
+			printWarning("Model selection is not available here.");
+			console.println();
+			return false;
+		}
+		return true;
+	}
+
+	private void printModelSlots() {
+		console.println();
+		console.println(RAIL_INDENT + bold + "Models" + reset + dim + "  ·  saved in " + modelSelection.settingsFile() + reset);
+		for (ModelType slot : ModelType.values()) {
+			ModelChoice choice = modelSelection.get(slot);
+			String note = "";
+			if (choice.provider().isCloud() && !modelSelection.hasKey(choice.provider())) {
+				note = yellow + "  no " + choice.provider().displayName() + " key" + reset;
+			} else if (slot == ModelType.LOCAL && !chatService.localEnabled()) {
+				note = dim + "  off (Ollama not running)" + reset;
+			}
+			console.println(RAIL_INDENT + bold + String.format("%-7s", ModelSelection.slotName(slot)) + reset
+					+ dim + String.format("%-10s", choice.provider().displayName()) + reset + choice.model() + note);
+		}
+		console.println();
+		printInfo("Change with /model <local|fast|strong> <model>. See choices with /models.");
+		console.println();
+	}
+
+	/** {@code /models}, {@code /models openai|anthropic|ollama} and {@code /models all} (adds dated snapshots). */
+	private void listModels(String argument) {
+		if (!modelsAvailable()) {
+			return;
+		}
+		String filter = argument.strip();
+		boolean all = filter.equalsIgnoreCase("all");
+		Provider only = all || filter.isEmpty() ? null : Provider.parse(filter);
+		if (!filter.isEmpty() && !all && only == null) {
+			printWarning("Use /models, /models all, or /models openai|anthropic|ollama.");
+			console.println();
+			return;
+		}
+		List<ModelChoice> numbered = new ArrayList<>();
+		console.println();
+		for (Provider provider : Provider.values()) {
+			if (only != null && provider != only) {
+				continue;
+			}
+			console.println(RAIL_INDENT + bold + provider.displayName() + reset
+					+ dim + (provider == Provider.OLLAMA ? "  (downloaded; for the local slot)" : "  (for the fast and strong slots)") + reset);
+			if (provider.isCloud() && !modelSelection.hasKey(provider)) {
+				printInfo("No API key. Add one with: modelflow config set " + provider.keyVariable() + " <key>, then restart.");
+				console.println();
+				continue;
+			}
+			try {
+				List<ModelDirectory.ModelInfo> models = modelDirectory.list(provider, all);
+				if (models.isEmpty()) {
+					printInfo(provider == Provider.OLLAMA ? "No models downloaded yet." : "No chat models available to this key.");
+				}
+				for (ModelDirectory.ModelInfo info : models) {
+					numbered.add(info.choice());
+					String used = usedBy(info.choice());
+					console.println(RAIL_INDENT + dim + String.format("%4d  ", numbered.size()) + reset + info.choice().model()
+							+ (info.detail().isEmpty() ? "" : dim + "  " + info.detail() + reset)
+							+ (used.isEmpty() ? "" : green + "  ← " + used + reset));
+				}
+			} catch (IOException exception) {
+				printWarning(exception.getMessage());
+			} catch (InterruptedException exception) {
+				Thread.currentThread().interrupt();
+				return;
+			}
+			console.println();
+		}
+		listedModels = List.copyOf(numbered);
+		printInfo("Pick with /model <local|fast|strong> <number or name>.");
+		printInfo("Any model from https://ollama.com/library works for local, e.g. /model local llama3.2:3b (downloads it).");
+		console.println();
+	}
+
+	private String usedBy(ModelChoice choice) {
+		List<String> slots = new ArrayList<>();
+		modelSelection.all().forEach((slot, selected) -> {
+			if (selected.equals(choice)) {
+				slots.add(ModelSelection.slotName(slot));
+			}
+		});
+		slots.sort(null);
+		return String.join(", ", slots);
+	}
+
+	/** {@code /model}, {@code /model <slot>} and {@code /model <slot> <number|name|provider:name>}. */
+	private void changeModel(String argument) {
+		if (!modelsAvailable()) {
+			return;
+		}
+		String[] parts = argument.strip().split("\\s+", 2);
+		if (parts[0].isEmpty()) {
+			printModelSlots();
+			return;
+		}
+		ModelType slot = ModelSelection.parseSlot(parts[0]);
+		if (slot == null) {
+			printWarning("Use /model <local|fast|strong> <model>, for example /model strong anthropic:claude-sonnet-5-5.");
+			console.println();
+			return;
+		}
+		if (parts.length < 2) {
+			printModelSlots();
+			return;
+		}
+		try {
+			ModelChoice choice = resolveModel(slot, parts[1].strip());
+			if (choice == null) {
+				return;
+			}
+			if (slot == ModelType.LOCAL && !prepareLocal(choice.model())) {
+				return;
+			}
+			modelSelection.set(slot, choice);
+			if (slot == ModelType.LOCAL) {
+				chatService.setLocalEnabled(true);
+			}
+			printSuccess(ModelSelection.slotName(slot) + " → " + choice.provider().displayName() + " " + bold
+					+ choice.model() + reset + dim + "  (saved)" + reset);
+		} catch (IllegalArgumentException | IOException exception) {
+			printWarning(exception.getMessage());
+		} catch (InterruptedException exception) {
+			Thread.currentThread().interrupt();
+			printWarning("Cancelled.");
+		}
+		console.println();
+	}
+
+	private ModelChoice resolveModel(ModelType slot, String text) throws IOException, InterruptedException {
+		if (text.matches("\\d+")) {
+			int index = Integer.parseInt(text);
+			if (listedModels.isEmpty()) {
+				printWarning("Run /models first, then pick a number from the list.");
+				return null;
+			}
+			if (index < 1 || index > listedModels.size()) {
+				printWarning("Pick a number from 1 to " + listedModels.size() + ".");
+				return null;
+			}
+			return listedModels.get(index - 1);
+		}
+		ModelChoice choice = ModelChoice.parse(text, slot == ModelType.LOCAL ? Provider.OLLAMA : null);
+		if (choice == null) {
+			// A bare name such as "o4-mini" or a new family: look it up in the providers that have keys.
+			for (Provider provider : List.of(Provider.OPENAI, Provider.ANTHROPIC)) {
+				if (modelSelection.hasKey(provider) && offers(provider, text)) {
+					return new ModelChoice(provider, text);
+				}
+			}
+			printWarning("Could not find " + text + ". Write it as openai:<model> or anthropic:<model>, or run /models.");
+			return null;
+		}
+		if (choice.provider().isCloud()) {
+			if (slot == ModelType.LOCAL) {
+				printWarning("The local slot runs on this computer. Pick an Ollama model, e.g. /model local llama3.2:3b.");
+				return null;
+			}
+			if (!modelSelection.hasKey(choice.provider())) {
+				printWarning("No " + choice.provider().displayName() + " API key. Run: modelflow config set "
+						+ choice.provider().keyVariable() + " <key>, then restart ModelFlow.");
+				return null;
+			}
+			try {
+				if (!offers(choice.provider(), choice.model())) {
+					printWarning(choice.provider().displayName() + " does not offer " + choice.model()
+							+ " to your key. Run /models " + choice.provider().id() + " to see the choices.");
+					return null;
+				}
+			} catch (IOException exception) {
+				printWarning("Could not check the model list (" + exception.getMessage() + "). Using " + choice.model() + " anyway.");
+			}
+		} else if (slot != ModelType.LOCAL) {
+			printWarning("The fast and strong slots use OpenAI or Anthropic. Use /model local " + choice.model() + " for Ollama models.");
+			return null;
+		}
+		return choice;
+	}
+
+	private boolean offers(Provider provider, String model) throws IOException, InterruptedException {
+		return modelDirectory.list(provider, true).stream().anyMatch(info -> info.choice().model().equals(model));
+	}
+
+	/** Downloads the local model if needed and warns when it cannot use tools. */
+	private boolean prepareLocal(String model) throws IOException, InterruptedException {
+		if (!modelDirectory.installed(model)) {
+			printInfo(model + " is not downloaded yet. Downloading from Ollama…");
+			modelDirectory.pull(model, line -> printInfo(line));
+		}
+		Boolean tools = modelDirectory.supportsTools(model);
+		if (Boolean.FALSE.equals(tools)) {
+			printWarning(model + " cannot use tools: it can chat, but not read files, search or run commands.");
+			printInfo("Models with tools include qwen3, llama3.1 and later, mistral and gpt-oss.");
+		}
+		return true;
 	}
 
 	private String describe(Exception exception) {

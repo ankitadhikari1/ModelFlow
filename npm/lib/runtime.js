@@ -8,9 +8,8 @@ const paths = require('./paths');
 const download = require('./download');
 
 const MIN_JAVA = 21;
-/** Must match spring.ai.ollama.chat.options.model in application.yml. */
-const LOCAL_MODEL = 'qwen3.5:4b';
-const OLLAMA_URL = 'http://127.0.0.1:11434/api/tags';
+const OLLAMA_BASE = 'http://127.0.0.1:11434';
+const OLLAMA_URL = `${OLLAMA_BASE}/api/tags`;
 const ROUTER_PORT = 8001;
 const ROUTER_URL = `http://127.0.0.1:${ROUTER_PORT}/health`;
 
@@ -134,6 +133,6 @@ function installRouter() {
 }
 
 module.exports = {
-  MIN_JAVA, LOCAL_MODEL, findJava, ensureJava, javaVersion, isUp, which, ollamaPath, startOllama, startRouter,
+  MIN_JAVA, OLLAMA_BASE, findJava, ensureJava, javaVersion, isUp, which, ollamaPath, startOllama, startRouter,
   routerInstalled, installRouter, OLLAMA_URL, ROUTER_URL,
 };

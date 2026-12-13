@@ -1,6 +1,6 @@
 {
   "name": "modelflow-cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "ModelFlow: a terminal AI assistant that routes between a local Ollama model and OpenAI, with file, web, git and system tools.",
   "keywords": ["ai", "assistant", "cli", "terminal", "openai", "ollama", "agent"],
   "homepage": "https://github.com/ankitadhikari1/ModelFlow#readme",

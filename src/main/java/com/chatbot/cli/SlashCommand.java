@@ -17,6 +17,12 @@ public record SlashCommand(String name, String description, boolean takesArgumen
 			new SlashCommand("/fast", "Pin routing to the fast cloud model"),
 			new SlashCommand("/cloud", "Pin routing to the strong cloud model"),
 			new SlashCommand("/auto", "Restore automatic model routing"),
+			new SlashCommand("/model", "Show which model each slot uses"),
+			new SlashCommand("/models", "List the models you can use from each provider"),
+			new SlashCommand("/models all", "Also list dated model versions"),
+			new SlashCommand("/model strong", "Choose the strong model: a number from /models or a name", true),
+			new SlashCommand("/model fast", "Choose the fast model", true),
+			new SlashCommand("/model local", "Choose or download a local Ollama model", true),
 			new SlashCommand("/team", "Split a task across parallel subagents", true),
 			new SlashCommand("/image", "Generate and save a PNG image", true),
 			new SlashCommand("/diff", "Show the latest file changes"),
@@ -40,7 +46,8 @@ public record SlashCommand(String name, String description, boolean takesArgumen
 	}
 
 	public boolean terminalOnly() {
-		return name.equals(BROWSER_CONNECT) || name.equals(BROWSER_CONNECT + " refresh");
+		return name.equals(BROWSER_CONNECT) || name.equals(BROWSER_CONNECT + " refresh")
+				|| name.equals("/model") || name.startsWith("/model ") || name.startsWith("/models");
 	}
 
 	public static Invocation parse(String text) {
