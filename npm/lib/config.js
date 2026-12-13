@@ -16,6 +16,7 @@ const KNOWN_KEYS = {
   OPENAI_IMAGE_MODEL: { about: 'Image model for /image (OpenAI)' },
   MODELFLOW_LOCAL_ENABLED: { about: 'true to use a local Ollama model' },
   MODELFLOW_ROUTER_ENABLED: { about: 'true to use the Laya smart router' },
+  MODELFLOW_BROWSER: { about: 'true to always start the browser companion (and /phone)' },
   MODELFLOW_REMOTE_TOKEN: { secret: true, about: 'Backup token for the browser companion' },
   AGENT_ALLOWED_ROOTS: { about: 'Folders the file tools may use (comma-separated)' },
   AGENT_TRASH_DIR: { about: 'auto, a folder, or empty for permanent deletion' },

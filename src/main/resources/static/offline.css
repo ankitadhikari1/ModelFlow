@@ -1,0 +1,131 @@
+:root {
+  color-scheme: light;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #26302a;
+  background: #faf9f6;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: max(24px, env(safe-area-inset-top)) 20px max(24px, env(safe-area-inset-bottom));
+}
+
+.card {
+  width: min(100%, 440px);
+  background: #fff;
+  border: 1px solid #e2e3da;
+  border-radius: 18px;
+  padding: 28px 24px 24px;
+  box-shadow: 0 1px 2px #26322206, 0 8px 22px #2632220a;
+}
+
+.logo {
+  display: block;
+  border-radius: 14px;
+  margin-bottom: 18px;
+}
+
+h1 {
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 400;
+  font-size: 1.6rem;
+  line-height: 1.2;
+  margin: 0 0 8px;
+}
+
+.lead {
+  color: #626961;
+  margin: 0 0 20px;
+  line-height: 1.5;
+}
+
+.label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #626961;
+  margin: 0 0 8px;
+}
+
+ul {
+  margin: 0 0 22px;
+  padding-left: 1.2em;
+  line-height: 1.55;
+}
+
+li + li {
+  margin-top: 6px;
+}
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+  background: #eeefe8;
+  border-radius: 5px;
+  padding: 1px 5px;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #626961;
+  font-size: 0.92rem;
+  margin: 0 0 16px;
+}
+
+.dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #b8892b;
+  flex: none;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+.status.back .dot {
+  background: #245744;
+  animation: none;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+button {
+  width: 100%;
+  font: inherit;
+  font-weight: 600;
+  color: #fff;
+  background: #245744;
+  border: 0;
+  border-radius: 12px;
+  padding: 13px 16px;
+  cursor: pointer;
+}
+
+button:hover {
+  background: #183f30;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot {
+    animation: none;
+  }
+}

@@ -34,6 +34,7 @@ import org.springframework.boot.CommandLineRunner;
 import org.springframework.stereotype.Component;
 
 import com.chatbot.remote.CompanionPin;
+import com.chatbot.remote.PhoneAccess;
 import com.chatbot.models.ModelChoice;
 import com.chatbot.models.ModelDirectory;
 import com.chatbot.models.ModelSelection;
@@ -119,6 +120,20 @@ public class TerminalChat implements CommandLineRunner {
 	private CompanionPin companionPin;
 	@Value("${chatbot.cli.enabled:true}")
 	private boolean cliEnabled = true;
+	@Value("${server.port:8765}")
+	private int browserPort = 8765;
+	private PhoneAccess phoneAccess;
+	private org.springframework.context.ApplicationContext applicationContext;
+
+	@Autowired(required = false)
+	void setApplicationContext(org.springframework.context.ApplicationContext applicationContext) {
+		this.applicationContext = applicationContext;
+	}
+
+	@Autowired(required = false)
+	void setPhoneAccess(PhoneAccess phoneAccess) {
+		this.phoneAccess = phoneAccess;
+	}
 
 	@Autowired(required = false)
 	void setCompanionPin(CompanionPin companionPin) {
@@ -229,6 +244,12 @@ public class TerminalChat implements CommandLineRunner {
 		}
 
 		printGoodbye();
+		// With the browser companion on, its web server would keep the app running after /exit. Ending the
+		// terminal session ends ModelFlow (which also stops phone sharing).
+		if (applicationContext != null && companionPin != null) {
+			Thread.ofPlatform().name("modelflow-exit").start(() -> System.exit(
+					org.springframework.boot.SpringApplication.exit(applicationContext, () -> 0)));
+		}
 	}
 
 	private void runSequential() {
@@ -602,6 +623,10 @@ public class TerminalChat implements CommandLineRunner {
 
 		case "/models":
 			listModels(argument);
+			return true;
+
+		case "/phone":
+			phone(argument);
 			return true;
 
 		case "/model":
@@ -1381,6 +1406,12 @@ public class TerminalChat implements CommandLineRunner {
 		if (interactive) {
 			console.println(OUTER_MARGIN + dim + "Ctrl+C stops generation. Send a correction to redirect or a new request to queue." + reset);
 		}
+		if (companionPin != null) {
+			console.println(OUTER_MARGIN + dim + "Browser  " + reset + cyan + "http://127.0.0.1:" + browserPort + reset
+					+ dim + "  (this computer)" + reset);
+			console.println(OUTER_MARGIN + dim + "Enter the browser PIN to connect. /browser-connect shows it again."
+					+ " /phone opens it on your phone." + reset);
+		}
 		console.println();
 	}
 
@@ -1402,6 +1433,44 @@ public class TerminalChat implements CommandLineRunner {
 			}
 		} else {
 			printWarning("Use " + SlashCommand.BROWSER_CONNECT + " or " + refreshCommand + ".");
+		}
+	}
+
+	/** {@code /phone} shares the companion over Tailscale; {@code /phone off} stops sharing. */
+	private void phone(String argument) {
+		if (phoneAccess == null || companionPin == null) {
+			printWarning("The browser companion is off. Turn it on with `modelflow config set MODELFLOW_BROWSER true`"
+					+ " and restart, or start with `modelflow --browser`.");
+			console.println();
+			return;
+		}
+		if (argument.equalsIgnoreCase("off")) {
+			printSuccess(phoneAccess.stop() ? "Stopped sharing with other devices." : "Phone access was not on.");
+			console.println();
+			return;
+		}
+		if (!argument.isBlank()) {
+			printWarning("Use /phone or /phone off.");
+			console.println();
+			return;
+		}
+		try {
+			printInfo("Starting phone access through Tailscale…");
+			String address = phoneAccess.start(this::printWarning);
+			printSuccess("Phone access is on. On your phone, open " + bold + address + reset);
+			printInfo("Your phone needs the Tailscale app, signed in to the same account. Only your devices can connect.");
+			printInfo("Enter the browser PIN shown below. /phone off stops sharing; it also stops when you exit.");
+			console.println();
+			if (console.hasLineEditor()) {
+				showBrowserPin(companionPin.availableCode().orElseGet(companionPin::refresh));
+			}
+		} catch (IOException exception) {
+			printWarning(exception.getMessage());
+			console.println();
+		} catch (InterruptedException exception) {
+			Thread.currentThread().interrupt();
+			printWarning("Cancelled.");
+			console.println();
 		}
 	}
 

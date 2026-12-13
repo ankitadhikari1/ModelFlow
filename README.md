@@ -124,6 +124,7 @@ ModelFlow's tools need a model that supports tool calling. If you pick a local m
 | `/team <task>` | Split a task across up to four read-only workers and combine their findings. |
 | `/listen`, `/speak` | Dictate a message or toggle read-aloud. Works on every OS through Java’s built-in audio. |
 | `/model`, `/models` | Show or change the model in each slot (see [Choosing models](#choosing-models)). Terminal only. |
+| `/phone`, `/phone off` | Share the browser companion with your phone over Tailscale, or stop sharing. Terminal only. See [browser-setup.md](browser-setup.md). |
 | `/help`, `/exit`, `/quit` | Show available commands or exit. |
 
 ### Tools and approvals

@@ -184,7 +184,8 @@ public class ChatService {
 				%s
 				Use available tools to finish the requested work. Use known paths from context first. Batch independent
 				lookups or reads in one round. For a known folder call listFolder; findFiles matches filenames, searchCode
-				searches contents. Inspect before editing.
+				searches contents. Inspect before editing. To delete a file or folder call deletePath;
+				never empty or overwrite a file to "delete" it.
 				createFile creates parents and rewrites whole files. Use editFile for a unique snippet, appendToFile for additions.
 				Use gitInfo for git status/diff/log. After webSearch, read promising results with fetchWebPage.
 				Verify writes. Report actual results and paths. Recover from errors or report the blocker.

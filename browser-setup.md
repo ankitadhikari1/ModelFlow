@@ -4,6 +4,8 @@ Your computer (macOS, Windows, or Linux) hosts ModelFlow and opens the terminal 
 
 ## 1. Start the terminal chat and website together
 
+With the installed `modelflow` command, run `modelflow --browser` (or turn browser access on in `modelflow setup`) and skip to the PIN step below.
+
 If the browser-only instance is running from an earlier setup, stop it in its launch window first. Remove `CHATBOT_CLI_ENABLED=false` if you saved that setting. Open a terminal on the host, run the following commands from the project folder, and leave the window open.
 
 macOS and Linux:
@@ -26,15 +28,15 @@ If `MODELFLOW_REMOTE_TOKEN` is already set in `.env`, choose **Use access token 
 
 ## 3. Open the website from your phone (optional)
 
-1. Install and connect Tailscale on the Mac and on the device you’ll use to open the website. Join the same Tailscale network on both devices.
-2. In a second Terminal tab on the Mac, start a private HTTPS proxy to ModelFlow.
+With the `modelflow` command, run `modelflow setup` and answer yes to **browser & phone access**. Setup installs Tailscale if needed and signs it in. Otherwise, install Tailscale from [tailscale.com/download](https://tailscale.com/download) and sign in.
 
-   ```bash
-   tailscale serve --bg http://127.0.0.1:8765
-   ```
+1. On your phone, install the Tailscale app and sign in with the same account.
+2. In the ModelFlow terminal, type `/phone`. ModelFlow runs `tailscale serve` for you and shows a private `https://…ts.net` address. The first time, Tailscale may ask you to turn on HTTPS for your network; follow the link it shows.
+3. Open that address in your phone’s browser, enter the browser PIN or backup token, and tap **Connect**. In Safari, you can optionally add the website to your Home Screen from the Share menu.
 
-   Follow any prompt to enable HTTPS. If Terminal can’t find `tailscale` after you install the Mac app, use `/Applications/Tailscale.app/Contents/MacOS/Tailscale` in its place. [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) · [Tailscale CLI on macOS](https://tailscale.com/docs/reference/tailscale-cli?tab=macos)
-3. Copy the `https://…ts.net` address printed by Tailscale. Open it in your phone’s browser, enter the browser PIN or backup token, and tap **Connect**. In Safari, you can optionally add the website to your Home Screen from the Share menu.
+After your first visit, the browser keeps a small offline page. If you open the address while ModelFlow isn't running, your computer is asleep, or Tailscale is off, that page explains what to check instead of showing a blank screen, and it opens ModelFlow by itself once the computer is reachable again. While a chat is open, a banner shows when the connection drops.
+
+`/phone off` stops sharing, and sharing also stops when ModelFlow exits. Only devices signed in to your Tailscale account can open the address. [Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
 
 ## 4. Use the shared chat from either device
 

@@ -592,38 +592,95 @@ public class FileTools {
 		return text.replace("\r\n", "\n").replace('\r', '\n').replace("\n", ending);
 	}
 
-	@Tool(description = "Delete a file after user approval. It goes to the Trash (recoverable) when one is "
-			+ "configured, otherwise the user is asked to approve permanent deletion. Folders are not deleted.")
-	public String deleteFile(@ToolParam(description = "Path of the file to delete") String path) {
+	@Tool(description = "Delete a file or a folder (with everything in it) after user approval. Use this whenever the "
+			+ "user asks to delete or remove a file or folder; never empty a file instead. It goes to the Trash or "
+			+ "Recycle Bin (recoverable) when available; otherwise the user approves permanent deletion.")
+	public String deletePath(@ToolParam(description = "Path of the file or folder to delete") String path) {
+		try {
+			Path target = guard.check(path);
+			if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+				return deleteDirectory(target);
+			}
+		} catch (Exception exception) {
+			return ToolText.error(exception);
+		}
 		return deleteFile(path, false);
 	}
 
-	/** Bypasses the Trash. Kept for code and tests; deliberately not offered to the model. */
+	/** Deletes a file permanently, skipping the Trash, after approval. Not offered to the model. */
 	public String permanentlyDeleteFile(String path) {
 		return deleteFile(path, true);
 	}
 
-	@Tool(description = "Permanently delete an empty folder after explicit user approval.")
-	public String deleteFolder(@ToolParam(description = "Path of the empty folder") String path) {
-		try {
-			Path directory = guard.check(path);
-			if (guard.roots().contains(directory) || !Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
-					|| Files.isSymbolicLink(guard.resolve(path))) {
-				return "ERROR: choose an empty folder below an allowed root.";
-			}
-			try (var entries = Files.list(directory)) {
-				if (entries.findAny().isPresent()) {
-					return "ERROR: folder must be empty: " + directory;
-				}
-			}
-			if (!confirmer.confirm("Permanently delete empty folder " + directory + "?")) {
-				return "Cancelled by the user. The folder was not deleted.";
-			}
-			Files.delete(directory);
-			return "Permanently deleted folder " + directory + ".";
-		} catch (Exception exception) {
-			return ToolText.error(exception);
+	/** Deletes one file. Kept for callers that only handle files; the model uses {@link #deletePath}. */
+	public String deleteFile(String path) {
+		return deleteFile(path, false);
+	}
+
+	private String deleteDirectory(Path directory) throws Exception {
+		if (guard.roots().contains(directory) || directory.equals(Path.of(System.getProperty("user.home")).toRealPath())
+				|| directory.getParent() == null) {
+			return "ERROR: refusing to delete " + directory + ". Choose a folder inside an allowed folder.";
 		}
+		long[] counts = countEntries(directory);
+		String contents = counts[0] + counts[1] == 0 ? "empty folder"
+				: "folder with " + counts[0] + (counts[0] == 1 ? " file" : " files")
+						+ (counts[1] > 0 ? " and " + counts[1] + (counts[1] == 1 ? " subfolder" : " subfolders") : "")
+						+ (counts[2] > 0 ? " (or more)" : "");
+		boolean toSystemTrash = systemTrash;
+		boolean toFolder = trashDir != null;
+		if (toFolder && !Files.isDirectory(trashDir)) {
+			return "ERROR: the configured Trash directory is unavailable: " + trashDir;
+		}
+		if (toSystemTrash && !HostPlatform.systemTrashAvailable()) {
+			return "ERROR: this system has no Trash. Set agent.tools.trash-dir to a folder, or to an empty "
+					+ "value to allow permanent deletion with approval.";
+		}
+		boolean recoverable = toSystemTrash || toFolder;
+		if (!confirmer.confirm((recoverable ? "Delete (move to Trash) " : "Permanently delete ") + contents + " "
+				+ directory + "?")) {
+			return "Cancelled by the user. " + directory + " was not deleted.";
+		}
+		if (recoverable) {
+			String target = toFolder ? HostPlatform.moveToFolder(directory, trashDir).toString()
+					: HostPlatform.moveToSystemTrash(directory);
+			ToolText.announce("Moved to Trash", directory.toString());
+			return "Moved " + contents + " " + directory + " to the Trash (" + target + ").";
+		}
+		deleteTree(directory);
+		ToolText.announce("Deleted", directory.toString());
+		return "Permanently deleted " + contents + " " + directory + ".";
+	}
+
+	/** Files, folders, and 1 when the count stopped early (very large trees). Symbolic links count as files. */
+	private static long[] countEntries(Path directory) throws IOException {
+		long[] counts = new long[3];
+		try (var walk = Files.walk(directory)) {
+			walk.skip(1).limit(100_000).forEach(entry -> counts[Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS) ? 1 : 0]++);
+		}
+		counts[2] = counts[0] + counts[1] >= 100_000 ? 1 : 0;
+		return counts;
+	}
+
+	/** Deletes a tree without following symbolic links, so a link never leads outside the folder. */
+	private static void deleteTree(Path directory) throws IOException {
+		Files.walkFileTree(directory, new java.nio.file.SimpleFileVisitor<>() {
+			@Override
+			public java.nio.file.FileVisitResult visitFile(Path file, java.nio.file.attribute.BasicFileAttributes attributes)
+					throws IOException {
+				Files.delete(file);
+				return java.nio.file.FileVisitResult.CONTINUE;
+			}
+
+			@Override
+			public java.nio.file.FileVisitResult postVisitDirectory(Path folder, IOException failure) throws IOException {
+				if (failure != null) {
+					throw failure;
+				}
+				Files.delete(folder);
+				return java.nio.file.FileVisitResult.CONTINUE;
+			}
+		});
 	}
 
 	private String deleteFile(String path, boolean permanent) {

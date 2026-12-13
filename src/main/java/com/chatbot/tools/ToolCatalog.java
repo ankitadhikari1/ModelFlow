@@ -163,8 +163,7 @@ public final class ToolCatalog {
 			case "createFile" -> nativeTool(callback, Category.FILE_OPERATIONS, "write new save generate create overwrite rewrite replace entire whole contents file", false, Permission.ALLOWED_PATH, Permission.APPROVAL_ON_OVERWRITE);
 			case "editFile" -> nativeTool(callback, Category.FILE_OPERATIONS, "patch modify change fix replace update code", false, Permission.ALLOWED_PATH);
 			case "appendToFile" -> nativeTool(callback, Category.FILE_OPERATIONS, "add append insert text code end bottom existing file", false, Permission.ALLOWED_PATH);
-			case "deleteFile" -> nativeTool(callback, Category.FILE_OPERATIONS, "remove trash erase delete", false, Permission.ALLOWED_PATH, Permission.APPROVAL);
-			case "deleteFolder" -> nativeTool(callback, Category.FILE_OPERATIONS, "rmdir remove delete empty folder directory", false, Permission.ALLOWED_PATH, Permission.APPROVAL);
+			case "deletePath" -> nativeTool(callback, Category.FILE_OPERATIONS, "delete remove trash erase rm rmdir file folder directory recycle", false, Permission.ALLOWED_PATH, Permission.APPROVAL);
 			case "getSystemInfo" -> nativeTool(callback, Category.SYSTEM, "home cwd working directory environment os platform", true);
 			case "openPath" -> nativeTool(callback, Category.SYSTEM, "open view finder file folder", false, Permission.ALLOWED_PATH);
 			case "openUrl" -> nativeTool(callback, Category.WEB, "open website link browser url page show", false);

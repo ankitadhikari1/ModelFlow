@@ -215,9 +215,10 @@ public final class HostPlatform {
 		switch (OS) {
 			case WINDOWS -> {
 				// The path arrives on standard input and is used as a literal path.
+				String method = Files.isDirectory(file, java.nio.file.LinkOption.NOFOLLOW_LINKS) ? "DeleteDirectory" : "DeleteFile";
 				SystemTools.Exec result = SystemTools.run(powershell("Add-Type -AssemblyName Microsoft.VisualBasic;"
-						+ "$p=[Console]::In.ReadToEnd();[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p,"
-						+ "'OnlyErrorDialogs','SendToRecycleBin')"), null, Duration.ofSeconds(30),
+						+ "$p=[Console]::In.ReadToEnd();[Microsoft.VisualBasic.FileIO.FileSystem]::" + method + "($p,"
+						+ "'OnlyErrorDialogs','SendToRecycleBin')"), null, Duration.ofSeconds(120),
 						file.toString().getBytes(StandardCharsets.UTF_8));
 				if (result.timedOut() || result.exitCode() != 0 || Files.exists(file)) {
 					throw new IOException("could not move the file to the Recycle Bin. " + result.output().strip());

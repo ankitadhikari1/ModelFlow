@@ -50,6 +50,40 @@ function get(url, redirects = 5) {
   });
 }
 
+/** Follows redirects with HEAD requests and returns the final URL, e.g. a "latest" link's versioned file. */
+function resolveUrl(url, redirects = 5) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    if (target.protocol !== 'https:') {
+      reject(new Error(`Refusing an insecure address: ${url}`));
+      return;
+    }
+    const request = https.request(target, { method: 'HEAD', headers: { 'User-Agent': USER_AGENT }, timeout: 30000 }, (response) => {
+      response.resume();
+      const status = response.statusCode || 0;
+      if (status >= 300 && status < 400 && response.headers.location && redirects > 0) {
+        resolve(resolveUrl(new URL(response.headers.location, target).toString(), redirects - 1));
+      } else if (status === 200) {
+        resolve(target.toString());
+      } else {
+        reject(new Error(`HTTP ${status} for ${url}`));
+      }
+    });
+    request.on('timeout', () => request.destroy(new Error(`Timed out connecting to ${target.host}`)));
+    request.on('error', reject);
+    request.end();
+  });
+}
+
+/** Downloads a file whose publisher serves a matching `<file>.sha256` next to it, and verifies it. */
+async function downloadWithPublishedChecksum(url, target, label) {
+  const finalUrl = await resolveUrl(url);
+  const checksum = (await getText(`${finalUrl}.sha256`)).trim().split(/\s+/)[0];
+  if (!/^[0-9a-f]{64}$/i.test(checksum)) throw new Error(`No valid checksum was published for ${finalUrl}`);
+  await downloadVerified(finalUrl, target, checksum, label);
+  return target;
+}
+
 async function getText(url) {
   const response = await get(url);
   const chunks = [];
@@ -157,4 +191,4 @@ function findJavaIn(root, depth = 0) {
   return null;
 }
 
-module.exports = { ensureJar, downloadJava, findJavaIn };
+module.exports = { ensureJar, downloadJava, findJavaIn, downloadWithPublishedChecksum };

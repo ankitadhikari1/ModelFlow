@@ -900,3 +900,23 @@ kbd { font-family: inherit; font-weight: 650; }
   .composer-toolbar { gap: 4px; }
   .usage-scopes .quiet, .usage-toolbar > .quiet { padding-inline: 7px; font-size: 12px; }
 }
+
+.connection-banner {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1000;
+  max-width: calc(100% - 24px);
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: #fbf1dc;
+  border: 1px solid #ead6a6;
+  color: #5c4310;
+  font-size: 0.9rem;
+  box-shadow: var(--shadow);
+}
+
+.connection-banner[hidden] {
+  display: none;
+}

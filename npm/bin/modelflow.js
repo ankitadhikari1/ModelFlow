@@ -16,13 +16,14 @@ const runtime = require('../lib/runtime');
 const download = require('../lib/download');
 const ui = require('../lib/ui');
 const models = require('../lib/models');
+const tailscale = require('../lib/tailscale');
 
 const HELP = `
 ${ui.bold('ModelFlow')} ${ui.dim(`v${paths.version}`)} — terminal AI assistant with local and cloud models
 
 ${ui.bold('Usage')}
   modelflow                 Start chatting (runs setup the first time)
-  modelflow --browser       Also start the browser companion at http://127.0.0.1:8765
+  modelflow --browser       Also start the browser companion this time (setup can turn it on for good)
   modelflow setup           Set API keys (OpenAI and/or Anthropic), models, local model and router
   modelflow models          Choose the model for each slot from each provider's latest list
   modelflow models list     Show every model your keys can use
@@ -109,6 +110,14 @@ async function setup() {
 
   console.log(`\n  ${ui.bold('Models')} ${ui.dim('— ModelFlow sends each message to the strong, fast or local slot. Change these anytime with `modelflow models` or /model in the chat.')}`);
   await models.chooseModels(values, { localWanted });
+
+  console.log(`\n  ${ui.bold('Browser & phone')} ${ui.dim('— use ModelFlow from a browser on this computer, or privately from your phone with Tailscale.')}`);
+  const browser = await ui.confirm('  Turn on browser & phone access?', values.MODELFLOW_BROWSER === 'true');
+  values.MODELFLOW_BROWSER = String(browser);
+  if (browser) {
+    config.write(values); // keep the keys and models chosen so far if the Tailscale step is interrupted
+    await tailscale.setup();
+  }
 
   console.log(`\n  ${ui.dim('The smart router picks local or cloud per message. It needs Python 3.9+ and about 1 GB.')}`);
   if (runtime.routerInstalled()) {
@@ -292,6 +301,17 @@ async function doctor() {
     ui.ok('Router', 'built-in rules (smart router not enabled)');
   }
 
+  if (values.MODELFLOW_BROWSER === 'true') {
+    const ts = tailscale.find();
+    const tsState = ts ? tailscale.state(ts) : null;
+    ui.ok('Browser', 'on: http://127.0.0.1:8765');
+    if (!ts) { ui.warn('Phone', 'Tailscale not installed'); ui.hint('Run: modelflow setup'); }
+    else if (tsState === 'Running') ui.ok('Phone', 'Tailscale connected: type /phone in a chat');
+    else ui.warn('Phone', `Tailscale installed but ${tsState === 'NeedsLogin' ? 'not signed in' : 'not connected'}: open the Tailscale app`);
+  } else {
+    ui.ok('Browser', 'off (turn on with modelflow setup)');
+  }
+
   if (values.BRAVE_API_KEY) ui.ok('Web search', 'enabled');
   else ui.warn('Web search', 'disabled (set BRAVE_API_KEY with modelflow setup)');
 
@@ -342,7 +362,7 @@ async function start(flags) {
     }
   }
   env.MODELFLOW_ROUTER_ENABLED = String(routerEnabled);
-  if (flags.includes('--browser')) env.SPRING_PROFILES_ACTIVE = 'remote';
+  if (flags.includes('--browser') || values.MODELFLOW_BROWSER === 'true') env.SPRING_PROFILES_ACTIVE = 'remote';
   console.log('');
 
   const javaArgs = ['--enable-native-access=ALL-UNNAMED'];
