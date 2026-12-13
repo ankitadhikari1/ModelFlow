@@ -32,11 +32,17 @@ class PhoneAccessTest {
 				  "status --json") echo '{"BackendState":"%s","Self":{"DNSName":"laptop.tail1234.ts.net."}}';;
 				  "serve status") echo '{}';;
 				  "serve http"*) printf 'Available within your tailnet:\\n\\nhttps://laptop.tail1234.ts.net/\\n|-- proxy http://127.0.0.1:8765\\n'
-				    trap 'echo stopped >> "$LOG"; exit 0' TERM INT; while true; do sleep 1; done;;
+				    exec sleep 600;;
 				esac
 				""".formatted(backendState));
 		script.toFile().setExecutable(true);
 		return script;
+	}
+
+	/** Live processes started from this test's fake tailscale (the script execs into sleep while serving). */
+	private long servingProcesses() {
+		return ProcessHandle.current().descendants().filter(ProcessHandle::isAlive)
+				.filter(process -> process.info().commandLine().orElse("").contains("sleep 600")).count();
 	}
 
 	private List<String> calls() throws IOException {
@@ -53,13 +59,14 @@ class PhoneAccessTest {
 		assertEquals("https://laptop.tail1234.ts.net", phone.start(progress::add), "a second /phone reuses the share");
 		assertTrue(calls().contains("serve http://127.0.0.1:8765"), calls().toString());
 
+		assertTrue(servingProcesses() > 0, "tailscale serve should be running");
 		assertTrue(phone.stop());
 		assertTrue(phone.url().isEmpty());
 		assertFalse(phone.stop(), "stopping twice is harmless");
-		for (int i = 0; i < 50 && !calls().contains("stopped"); i++) {
+		for (int i = 0; i < 50 && servingProcesses() > 0; i++) {
 			Thread.sleep(100);
 		}
-		assertTrue(calls().contains("stopped"), "the serve process was asked to exit: " + calls());
+		assertEquals(0, servingProcesses(), "the serve process stopped");
 	}
 
 	@Test
