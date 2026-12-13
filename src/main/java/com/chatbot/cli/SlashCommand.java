@@ -36,6 +36,8 @@ public record SlashCommand(String name, String description, boolean takesArgumen
 			new SlashCommand("/delete", "Delete this chat or use /delete <id>", true),
 			new SlashCommand("/new", "Start a new conversation"),
 			new SlashCommand("/clear", "Start a new conversation"),
+			new SlashCommand("/phone", "Open ModelFlow on your phone (private, via Tailscale)"),
+			new SlashCommand("/phone off", "Stop sharing with your phone"),
 			new SlashCommand(BROWSER_CONNECT, "Show the browser PIN"),
 			new SlashCommand(BROWSER_CONNECT + " refresh", "Generate a new browser PIN"),
 			new SlashCommand("/exit", "End the session"),
@@ -47,7 +49,8 @@ public record SlashCommand(String name, String description, boolean takesArgumen
 
 	public boolean terminalOnly() {
 		return name.equals(BROWSER_CONNECT) || name.equals(BROWSER_CONNECT + " refresh")
-				|| name.equals("/model") || name.startsWith("/model ") || name.startsWith("/models");
+				|| name.equals("/model") || name.startsWith("/model ") || name.startsWith("/models")
+				|| name.startsWith("/phone");
 	}
 
 	public static Invocation parse(String text) {

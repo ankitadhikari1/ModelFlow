@@ -29,7 +29,9 @@ public class RemoteAccessFilter extends OncePerRequestFilter {
 	private static final String BEARER = "Bearer ";
 	private static final Set<String> PUBLIC_ASSETS = Set.of("/", "/index.html", "/companion.css",
 			"/companion.js", "/vendor/markdown-it-15.0.3.min.js", "/manifest.webmanifest",
-			"/icon-192.png", "/icon-512.png", "/chat-welcome.webp");
+			"/icon-192.png", "/icon-512.png", "/chat-welcome.webp",
+			// Offline page kept by the browser's service worker, shown when this computer is unreachable.
+			"/sw.js", "/offline.html", "/offline.css", "/offline.js");
 	private final byte[] token;
 	private final CompanionSessions sessions;
 

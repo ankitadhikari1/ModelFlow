@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#faf9f6">
+  <title>ModelFlow · Not connected</title>
+  <link rel="icon" href="/icon-192.png" type="image/png">
+  <link rel="stylesheet" href="/offline.css">
+  <script src="/offline.js" defer></script>
+</head>
+<body>
+  <main class="card" aria-live="polite">
+    <img class="logo" src="/icon-192.png" alt="" width="56" height="56">
+    <h1>ModelFlow isn’t reachable</h1>
+    <p class="lead">This page can’t connect to ModelFlow on your computer.</p>
+    <p class="label">Check that</p>
+    <ul>
+      <li>ModelFlow is running on your computer. Start it with <code>modelflow</code>.</li>
+      <li>Your computer is on, awake, and online.</li>
+      <li>Phone access is on: type <code>/phone</code> in the ModelFlow terminal.</li>
+      <li>Tailscale is connected on this device and on your computer.</li>
+    </ul>
+    <p class="status" id="status"><span class="dot"></span><span id="status-text">Checking again in a few seconds…</span></p>
+    <button type="button" id="retry">Try again</button>
+  </main>
+</body>
+</html>

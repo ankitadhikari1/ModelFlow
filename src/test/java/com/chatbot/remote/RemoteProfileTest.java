@@ -135,6 +135,23 @@ class RemoteProfileTest {
 	}
 
 	@Test
+	void offlinePageFilesLoadWithoutSigningIn() throws Exception {
+		try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
+			for (String path : List.of("/sw.js", "/offline.html", "/offline.css", "/offline.js")) {
+				HttpResponse<String> response = client.send(
+						HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).GET().build(),
+						HttpResponse.BodyHandlers.ofString());
+				assertEquals(200, response.statusCode(), path);
+			}
+			HttpResponse<String> worker = client.send(
+					HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/sw.js")).GET().build(),
+					HttpResponse.BodyHandlers.ofString());
+			assertTrue(worker.headers().firstValue("Content-Type").orElse("").contains("javascript"));
+			assertTrue(worker.body().contains("modelflow-offline"));
+		}
+	}
+
+	@Test
 	void remoteProfileStartsAnAuthenticatedLoopbackServer() throws Exception {
 		URI approvals = URI.create("http://127.0.0.1:" + port + "/api/approvals");
 		try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {

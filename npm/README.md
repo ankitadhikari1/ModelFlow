@@ -18,7 +18,7 @@ The first run asks for an [OpenAI](https://platform.openai.com/api-keys) and/or 
 | Command | What it does |
 | --- | --- |
 | `modelflow` | Start chatting |
-| `modelflow --browser` | Also open the browser companion at http://127.0.0.1:8765 |
+| `modelflow --browser` | Start the browser companion this time only (setup can turn it on for good) |
 | `modelflow setup` | Change API keys, models, the local model, or install the smart router |
 | `modelflow models` | Choose the strong, fast and local models from each provider's current list |
 | `modelflow models list` | Show every model your keys can use |
@@ -34,6 +34,18 @@ Inside the chat, type `/help` for chat commands. `/model` and `/models` show and
 - **Local model:** install [Ollama](https://ollama.com), then run `modelflow setup` and answer yes to the local model. Pick any model from the [Ollama library](https://ollama.com/library); ModelFlow downloads it, starts Ollama when needed, and stops it when you exit.
 - **Smart router:** `modelflow setup` can install the Laya router, which needs Python 3.9 or later and about 1 GB. Without it, ModelFlow routes with built-in rules.
 - **Web search:** add a [Brave Search API key](https://brave.com/search/api/) in `modelflow setup`.
+
+## Browser and phone
+
+`modelflow setup` asks whether to turn on browser & phone access. If you say yes:
+
+- The browser companion starts with every chat at `http://127.0.0.1:8765` on this computer. Enter the PIN shown in the terminal to connect.
+- Setup installs [Tailscale](https://tailscale.com) if needed (Homebrew or the official installer on macOS, winget or the official installer on Windows, the official script on Linux) and helps you sign in. Tailscale is a free, private network between your own devices; nothing is opened to the internet.
+- On your phone, install the Tailscale app and sign in with the same account. Then type `/phone` in a chat: ModelFlow shows a private `https://…ts.net` address and the PIN. `/phone off` stops sharing, and it also stops when you exit.
+
+After the first visit, the phone keeps an offline page: if ModelFlow isn't running or your computer is asleep, it says what to check and reconnects by itself when the computer is back.
+
+`modelflow doctor` shows whether the browser and Tailscale are ready.
 
 ## Your data
 

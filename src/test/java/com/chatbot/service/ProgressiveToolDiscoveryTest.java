@@ -44,7 +44,7 @@ import reactor.core.publisher.Mono;
 class ProgressiveToolDiscoveryTest {
 
 	private static final Set<String> STARTING = Set.of("search_available_tools", "get_tool_details", "load_tools",
-			"findFiles", "readTextFile", "createFile", "editFile", "appendToFile");
+			"findFiles", "readTextFile", "createFile", "editFile", "appendToFile", "deletePath");
 	private static final ObjectMapper JSON = new ObjectMapper();
 
 	@TempDir

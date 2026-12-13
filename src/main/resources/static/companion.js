@@ -202,11 +202,42 @@ async function api(path, { method = "GET", data, body, token, timeoutMs = 12000 
       cache: "no-store",
       signal: controller.signal,
     });
+    // A proxy (Tailscale Serve) answers 502-504 when ModelFlow on the computer is not running.
+    connectionLost(response.status >= 502 && response.status <= 504);
     if (!response.ok) throw new RequestError(response.status);
     return response.status === 204 ? null : await response.json();
+  } catch (error) {
+    if (error instanceof TypeError) connectionLost(true); // network failure: computer asleep or offline
+    throw error;
   } finally {
     window.clearTimeout(timeout);
   }
+}
+
+let connectionBanner;
+
+/** Shows a banner while ModelFlow is unreachable; the next successful request hides it. */
+function connectionLost(lost) {
+  if (!lost) {
+    if (connectionBanner) connectionBanner.hidden = true;
+    return;
+  }
+  if (!connectionBanner) {
+    connectionBanner = document.createElement("div");
+    connectionBanner.className = "connection-banner";
+    connectionBanner.setAttribute("role", "status");
+    connectionBanner.textContent = "Can’t reach ModelFlow on your computer. Retrying…";
+    document.body.prepend(connectionBanner);
+  }
+  connectionBanner.hidden = false;
+}
+
+// Saves an offline page in this browser, so opening ModelFlow while the computer is unreachable explains
+// what to check instead of showing a blank page. Service workers need HTTPS or localhost, which both cover.
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {
+    // Private browsing or an unsupported browser: the app works the same, without the offline page.
+  });
 }
 
 function showMessage(element, text = "", error = false) {

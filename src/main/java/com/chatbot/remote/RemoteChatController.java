@@ -114,7 +114,7 @@ public class RemoteChatController {
 			return CommandResult.error(error);
 		}
 		return switch (command.name()) {
-			case SlashCommand.BROWSER_CONNECT, "/model", "/models" -> CommandResult.error("Run this command in the host terminal.");
+			case SlashCommand.BROWSER_CONNECT, "/model", "/models", "/phone" -> CommandResult.error("Run this command in the host terminal.");
 			case "/local", "/fast", "/cloud", "/auto" -> {
 				chat.setForcedModel(command.routingOverride());
 				yield new CommandResult(CommandAction.MESSAGE, command.routingMessage(), null, null);

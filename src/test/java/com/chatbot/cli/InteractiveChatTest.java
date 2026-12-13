@@ -247,13 +247,13 @@ class InteractiveChatTest {
 			String message = prompt.getUserMessage().getText();
 			if (prompt.getInstructions().getLast() instanceof ToolResponseMessage result) {
 				if (result.getResponses().getFirst().name().equals("load_tools")) {
-					return toolCall("delete", "deleteFile", arguments);
+					return toolCall("delete", "deletePath", arguments);
 				}
 				return answer("Approval finished");
 			}
 			requests.add(message);
 			if (message.equals("Delete the note")) {
-				return toolCall("load", "load_tools", "{\"toolNames\":[\"deleteFile\"]}");
+				return toolCall("load", "load_tools", "{\"toolNames\":[\"deletePath\"]}");
 			}
 			return answer("Finished");
 		});

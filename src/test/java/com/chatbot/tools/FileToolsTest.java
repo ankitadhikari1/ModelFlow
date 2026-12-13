@@ -29,17 +29,54 @@ class FileToolsTest {
 	}
 
 	@Test
-	void permanentDeletionBypassesTrashAndFolderDeletionRequiresAnEmptySubdirectory() throws Exception {
-		Path folder = Files.createDirectory(root.resolve("folder"));
-		Path file = Files.writeString(folder.resolve("note.txt"), "note");
-		FileTools approved = tools("y\ny\n");
-		assertTrue(approved.deleteFolder(root.toString()).startsWith("ERROR"));
-		assertTrue(approved.deleteFolder(folder.toString()).contains("must be empty"));
+	void permanentFileDeletionBypassesTrash() throws Exception {
+		Path file = Files.writeString(root.resolve("note.txt"), "note");
 		assertTrue(tools("n\n").permanentlyDeleteFile(file.toString()).startsWith("Cancelled"));
 		assertTrue(Files.isRegularFile(file));
-		assertTrue(approved.permanentlyDeleteFile(file.toString()).startsWith("Permanently deleted"));
-		assertTrue(approved.deleteFolder(folder.toString()).startsWith("Permanently deleted folder"));
-		assertFalse(Files.exists(folder));
+		assertTrue(tools("y\n").permanentlyDeleteFile(file.toString()).startsWith("Permanently deleted"));
+		assertFalse(Files.exists(file));
+	}
+
+	@Test
+	void deletePathMovesFilesAndNonEmptyFoldersToTrash() throws Exception {
+		Files.createDirectories(root.resolve(".Trash"));
+		Path folder = Files.createDirectories(root.resolve("project/src"));
+		Files.writeString(folder.resolve("Main.java"), "class Main {}");
+		Files.writeString(root.resolve("project/README.md"), "readme");
+		Path file = Files.writeString(root.resolve("todo.txt"), "todo");
+
+		assertTrue(tools("y\n").deletePath(root.toString()).startsWith("ERROR"), "an allowed root is never deleted");
+		String cancelled = tools("n\n").deletePath(root.resolve("project").toString());
+		assertTrue(cancelled.startsWith("Cancelled"), cancelled);
+		assertTrue(Files.exists(folder.resolve("Main.java")));
+
+		String moved = tools("y\n").deletePath(root.resolve("project").toString());
+		assertTrue(moved.contains("folder with 2 files and 1 subfolder"), moved);
+		assertFalse(Files.exists(root.resolve("project")));
+		assertTrue(Files.isRegularFile(root.resolve(".Trash/project/src/Main.java")), "folder kept whole in Trash");
+
+		assertTrue(tools("y\n").deletePath(file.toString()).startsWith("Moved"));
+		assertFalse(Files.exists(file));
+		assertTrue(tools("y\n").deletePath(root.resolve("missing").toString()).startsWith("ERROR"));
+	}
+
+	@Test
+	void permanentFolderDeletionDoesNotFollowLinksOutside() throws Exception {
+		Path outside = Files.createDirectories(root.resolve("keep"));
+		Path kept = Files.writeString(outside.resolve("important.txt"), "keep me");
+		Path folder = Files.createDirectories(root.resolve("scratch/inner"));
+		Files.writeString(folder.resolve("a.txt"), "a");
+		try {
+			Files.createSymbolicLink(root.resolve("scratch/link"), outside);
+		} catch (UnsupportedOperationException | java.io.IOException noSymlinks) {
+			// Windows without developer mode cannot create links; the rest still checks recursive deletion.
+		}
+		ConsoleInput input = new ConsoleInput(new ByteArrayInputStream("y\n".getBytes(StandardCharsets.UTF_8)));
+		FileTools permanent = new FileTools(new PathGuard(root.toString()), new ActionConfirmer(input), "");
+		String result = permanent.deletePath(root.resolve("scratch").toString());
+		assertTrue(result.startsWith("Permanently deleted folder"), result);
+		assertFalse(Files.exists(root.resolve("scratch")));
+		assertTrue(Files.isRegularFile(kept), "the link target outside the folder survives");
 	}
 
 	@Test
