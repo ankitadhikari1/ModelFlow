@@ -380,7 +380,8 @@ class RemoteChatControllerTest {
 		JsonNode pending = awaitApproval(harness.http);
 		Predicate<Boolean> consoleAnswer = harness.console.answer.get(5, TimeUnit.SECONDS);
 		assertEquals(session, pending.path("sessionId").asText());
-		assertTrue(pending.path("action").asText().contains(harness.file.toString()));
+		// The app shows the resolved path; Windows runners give temp folders as 8.3 short names (RUNNER~1).
+		assertTrue(pending.path("action").asText().contains(harness.file.toRealPath().toString()));
 		harness.http.perform(auth(get("/api/runs/{id}", pending.path("runId").asText())))
 				.andExpect(jsonPath("$.status").value("WAITING_FOR_APPROVAL"))
 				.andExpect(jsonPath("$.fileChanges").isEmpty());
